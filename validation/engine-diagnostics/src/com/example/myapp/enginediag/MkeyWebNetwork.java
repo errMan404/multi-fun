@@ -2,8 +2,10 @@ package com.example.myapp.enginediag;
 
 import java.lang.reflect.Method;
 
-/** Translate only Mkey user 5's own INTERNET-permission UID to its actual host.
- * The original system service still decides the permission result.
+/** Translate a virtual app's own INTERNET-permission UID to its actual host.
+ * Covers the game in users 0-4 and official Mkey in user 5: Android 16 WebView
+ * asks through checkPermissionForDevice, which the upstream checkPermission
+ * hook does not translate. The original system service still decides the result.
  */
 public final class MkeyWebNetwork {
     private MkeyWebNetwork() { }
@@ -25,11 +27,16 @@ public final class MkeyWebNetwork {
                 || !(args[uidIndex] instanceof Integer)) return;
         try {
             Class<?> thread = Class.forName("top.niunaijun.blackbox.app.BActivityThread");
-            if ((Integer) thread.getMethod("getUserId").invoke(null) != 5
-                    || !"com.netease.mkey".equals(thread.getMethod("getAppPackageName").invoke(null))) return;
+            // getUid() is -1 until this process is bound to a virtual app.
+            int appUid = (Integer) thread.getMethod("getUid").invoke(null);
+            if (appUid < 0) return;
+            int user = (Integer) thread.getMethod("getUserId").invoke(null);
+            Object app = thread.getMethod("getAppPackageName").invoke(null);
+            boolean game = GameSpaceLauncher.GAME.equals(app) && user >= 0 && user <= 4;
+            boolean mkey = "com.netease.mkey".equals(app) && user == 5;
+            if (!game && !mkey) return;
             int requested = (Integer) args[uidIndex];
             int virtualUid = (Integer) thread.getMethod("getBUid").invoke(null);
-            int appUid = (Integer) thread.getMethod("getUid").invoke(null);
             Class<?> core = Class.forName("top.niunaijun.blackbox.BlackBoxCore");
             int hostUid = (Integer) core.getMethod("getHostUid").invoke(null);
             MkeyWebDiagnostics.record("INTERNET query method=" + name + " uid=" + requested

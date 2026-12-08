@@ -55,7 +55,8 @@ def apply(decoded: Path):
     target.write_text(text, encoding='utf-8')
 
     # Android 16 may ask the permission service about a virtual app UID.
-    # Normalize only official Mkey user 5's own INTERNET query, then delegate.
+    # Normalize only the game's (users 0-4) and official Mkey's (user 5) own
+    # INTERNET query, then delegate.
     permission = base / 'fake/service/IPermissionManagerProxy.smali'
     text = permission.read_text(encoding='utf-8')
     assert '.method public invoke(' not in text
