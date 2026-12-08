@@ -232,7 +232,8 @@ final class SpaceCloneManager {
         }
     }
 
-    private void stopAll() throws Exception {
+    /** Close the game in every space and wait until its processes have exited. */
+    void stopAll() throws Exception {
         Object core = core(), am = core.getClass().getMethod("getBActivityManager").invoke(null);
         Set<Integer> pids = new HashSet<>();
         for (int n = 0; n < 5; n++) {

@@ -2,7 +2,7 @@
   "upstream": "https://github.com/fdavids77/BlackBoxReborn",
   "release": "v2.1.0",
   "original_sha256": "ee5f40accb9d98af19cfa0bf4bb3283b6758d5d10df7ace6b6f96083172e95a6",
-  "diagnostic_sha256": "1c13697128bf7b4a3872b6a7a97c9b30bc016c56c80d0f174a81070eb5450a32",
+  "diagnostic_sha256": "0d395924fea3b68ed97e4b45ed6d3a5167484c1c2387586453594d7f7ffc6fab",
   "version_code": 454,
   "changes": [
     "Expose CopyExecutor exception",
@@ -29,6 +29,6 @@
   "isolated_mkey_test": "Certificate-verified official APK in virtual user 5. No activation data copied. Permission-free caller and target APKs test real activity-result delivery from users 0-4 to user 5. Optional diagnostic Mkey route uses actual source records and registered package metadata; official APKs, signatures, SDK request/result contents remain unchanged. Device validation required.",
   "mkey_home": "Home card opens setup/management with verified APK-only initialization, official authenticator launch, shared-route toggle and setup instructions. Existing user-5 installation is reused without reinstalling or resetting account data. Activation state is not inferred from installation status.",
   "mkey_web_diagnostics": "Scoped to official Mkey user 5. Temporarily observes the existing captcha WebView listener, forwarding all calls and arguments unchanged; records error numbers and fixed Chromium error labels, hostname and view/settings metadata only. No credential, challenge, token, request/response or validation content is recorded. No certificate, trust, captcha outcome or SDK response is modified.",
-  "mkey_web_network": "Normalize only Mkey user 5's own INTERNET-permission UID to its physical host UID, delegating to the original system permission service. For the exact official HTTPS captcha CDN, restore public WebSettings network loading and reload its unchanged URL when unexpectedly blocked; Android permission enforcement and official verification remain intact.",
+  "mkey_web_network": "Normalize only the game's (users 0-4) and Mkey user 5's own INTERNET-permission UID to the physical host UID, delegating to the original system permission service. For the exact official HTTPS captcha CDN, restore public WebSettings network loading and reload its unchanged URL when unexpectedly blocked; Android permission enforcement and official verification remain intact.",
   "license": "Apache-2.0 as declared by upstream fork; see LICENSE.upstream"
 }

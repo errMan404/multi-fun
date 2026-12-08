@@ -53,7 +53,9 @@ public class GameDiagnosticActivity extends Activity {
     private ImageView heroIcon;
     private Button primary;
     private Drawable gameIcon;
-    private String version = "", size = "";
+    private String version = "", size = "", installedVersion = "";
+    private long importedCode = -1, installedCode = -1;
+    private volatile boolean promptUpdate;
     private boolean busy;
     private int snapshotGeneration;
     private AlertDialog logDialog;
@@ -395,8 +397,12 @@ public class GameDiagnosticActivity extends Activity {
         selectedTitle.setText("空间 " + user);
         selectedBadge.setText(state(user));
         installedCount.setText(ready && installed[0] == 0 ? "正在检查" : count + " / 5 已安装");
-        gameVersion.setText(ready ? (version.isEmpty() ? "安装包已就绪" : "版本 " + version + "  ·  " + size) : "导入安装包，开始创建空间");
-        packageSummary.setText(ready ? (version.isEmpty() ? "已导入" : "版本 " + version) : "选择原版 APK");
+        boolean pending = ready && updateNeeded();
+        gameVersion.setText(!ready ? "导入安装包，开始创建空间"
+            : pending ? "安装包 " + version + "  ·  空间内 " + installedVersion + "，待更新"
+            : version.isEmpty() ? "安装包已就绪" : "版本 " + version + "  ·  " + size);
+        packageSummary.setText(!ready ? "选择原版 APK" : pending ? "有新版本待更新"
+            : version.isEmpty() ? "已导入" : "版本 " + version);
         String label = !ready ? "导入游戏安装包" : installed[user] == 1 ? "进入空间 " + user + "  →"
             : installed[user] == 2 ? "安装到空间 " + user : installed[user] == 3 ? "重新检查空间" : "正在检查空间…";
         boolean locked = copier.running || SpaceCloneManager.blocked(this);
@@ -421,7 +427,8 @@ public class GameDiagnosticActivity extends Activity {
         tasks.execute(() -> {
             int[] states = new int[5];
             Drawable icon = null;
-            String readVersion = "", readSize = "";
+            String readVersion = "", readSize = "", readInstalled = "";
+            long readCode = -1, readInstalledCode = -1;
             String mkeyState = "暂时无法读取，点击重试";
             try {
                 if (apk.isFile() && pkg != null) {
@@ -431,11 +438,21 @@ public class GameDiagnosticActivity extends Activity {
                         info.applicationInfo.publicSourceDir = apk.getAbsolutePath();
                         icon = info.applicationInfo.loadIcon(getPackageManager());
                         readVersion = info.versionName == null ? "" : info.versionName;
+                        readCode = info.getLongVersionCode();
                         readSize = String.format(java.util.Locale.US, "%.1f MB", apk.length() / 1048576.0);
                     }
                     Object manager = core().getClass().getMethod("getBPackageManager").invoke(null);
                     Method getInfo = manager.getClass().getMethod("getPackageInfo", String.class, int.class, int.class);
-                    for (int n = 0; n < 5; n++) states[n] = getInfo.invoke(manager, pkg, 0, n) == null ? 2 : 1;
+                    for (int n = 0; n < 5; n++) {
+                        Object found = getInfo.invoke(manager, pkg, 0, n);
+                        states[n] = found == null ? 2 : 1;
+                        // All spaces share one copy of the game program, so one reading is enough.
+                        if (found instanceof PackageInfo && readInstalledCode < 0) {
+                            readInstalledCode = ((PackageInfo) found).getLongVersionCode();
+                            String name = ((PackageInfo) found).versionName;
+                            readInstalled = name == null ? "" : name;
+                        }
+                    }
                 }
             } catch (Throwable error) {
                 Arrays.fill(states, 3);
@@ -445,12 +462,16 @@ public class GameDiagnosticActivity extends Activity {
             catch (Exception error) { append("Mkey status unavailable: " + error.getClass().getSimpleName()); }
             final Drawable snapshotIcon = icon;
             final String snapshotVersion = readVersion, snapshotSize = readSize, snapshotMkey = mkeyState;
+            final String snapshotInstalled = readInstalled;
+            final long snapshotCode = readCode, snapshotInstalledCode = readInstalledCode;
             runOnUiThread(() -> {
                 if (isDestroyed() || generation != snapshotGeneration) return;
                 System.arraycopy(states, 0, installed, 0, 5);
                 gameIcon = snapshotIcon; version = snapshotVersion; size = snapshotSize;
+                installedVersion = snapshotInstalled; importedCode = snapshotCode; installedCode = snapshotInstalledCode;
                 mkeySummary.setText(snapshotMkey);
                 refreshStatus();
+                if (promptUpdate) { promptUpdate = false; if (updateNeeded()) showReinstall(); }
             });
         });
     }
@@ -483,7 +504,35 @@ public class GameDiagnosticActivity extends Activity {
         startActivityForResult(pick, PICK_APK);
     }
 
+    /** The imported APK differs from the game program the installed spaces run. */
+    private boolean updateNeeded() {
+        return importedCode > 0 && installedCode > 0 && importedCode != installedCode;
+    }
+
+    private void showReinstall() {
+        if (selectedPackage == null || !selectedApk.isFile()) {
+            Toast.makeText(this, "请先导入游戏安装包", Toast.LENGTH_SHORT).show(); return;
+        }
+        int count = 0;
+        for (int state : installed) if (state == 1) count++;
+        if (count == 0) { Toast.makeText(this, "还没有已安装的空间", Toast.LENGTH_SHORT).show(); return; }
+        boolean pending = updateNeeded();
+        String message = (pending
+            ? "安装包版本 " + version + "，空间内版本 " + installedVersion + "。"
+            : "将用当前安装包" + (version.isEmpty() ? "" : "（版本 " + version + "）") + "重新安装游戏程序。")
+            + "\n\n各空间共用同一份游戏程序，" + count + " 个已安装的空间会一起" + (pending ? "更新" : "重装")
+            + "。所有游戏空间会先关闭；账号、游戏数据和已下载的资源保留。";
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(pending ? "更新游戏" : "重新安装游戏")
+            .setMessage(message)
+            .setPositiveButton(pending ? "更新全部空间" : "重新安装", (d, w) ->
+                runWork(pending ? "更新游戏程序" : "重新安装游戏程序", () -> reinstall()))
+            .setNegativeButton(pending ? "稍后" : "取消", null);
+        if (pending) dialog.setNeutralButton("更换安装包", (d, w) -> pickApk());
+        dialog.show();
+    }
+
     private void showPackage() {
+        if (updateNeeded()) { showReinstall(); return; }
         String message = selectedPackage == null ? "选择手机上的梦幻互通版原版 APK，然后安装到需要的空间。"
             : "梦幻互通版" + (version.isEmpty() ? "" : "  " + version) + "\n" + size + "\n\n安装包已保存在本机，可用于创建其他空间。";
         new AlertDialog.Builder(this).setTitle("游戏安装包").setMessage(message)
@@ -494,7 +543,7 @@ public class GameDiagnosticActivity extends Activity {
 
     private void showMore() {
         new AlertDialog.Builder(this).setTitle("更多工具")
-            .setItems(new String[]{"刷新空间状态", "容器测试工具", "关于多开空间", "批量复制空间", "切换条位置", "复制功能自检", "将军令联动检查", "独立将军令最小测试"}, (d, index) -> {
+            .setItems(new String[]{"刷新空间状态", "容器测试工具", "关于多开空间", "批量复制空间", "切换条位置", "复制功能自检", "将军令联动检查", "独立将军令最小测试", "重新安装游戏（保留数据）"}, (d, index) -> {
                 if (index == 0) refreshSnapshot();
                 else if (index == 1) startActivity(new Intent(this, DiagnosticActivity.class).putExtra("advanced_tools", true));
                 else if (index == 3) showCloneTargets();
@@ -508,6 +557,7 @@ public class GameDiagnosticActivity extends Activity {
                 }); }
                 else if (index == 6) { openLog(); runWork("将军令联动检查", () -> append(MkeyLink.diagnostics(this))); }
                 else if (index == 7) startActivity(new Intent(this, MkeySandboxActivity.class));
+                else if (index == 8) showReinstall();
                 else new AlertDialog.Builder(this).setTitle("多开空间")
                     .setMessage("管理五个独立游戏空间，在游戏内通过编号条快速切换。\n\n版本 4.1.2 · 空间管理预览版")
                     .setPositiveButton("完成", null).show();
@@ -685,6 +735,7 @@ public class GameDiagnosticActivity extends Activity {
                 getPreferences(0).edit().putString("package", selectedPackage).putString("apkFile", retained.getName()).apply();
                 if (!previous.equals(retained) && previous.exists()) previous.delete();
                 append("Imported unchanged: " + selectedPackage + "\nBytes=" + size + "\nSHA256=" + hash);
+                promptUpdate = true;
                 runOnUiThread(() -> {
                     if (!isDestroyed()) {
                         status.setText("安装包已就绪");
@@ -749,7 +800,60 @@ public class GameDiagnosticActivity extends Activity {
         return Class.forName("top.niunaijun.blackbox.BlackBoxCore").getMethod("get").invoke(null);
     }
 
+    @SuppressWarnings("deprecation")
+    private static String signer(PackageInfo info) throws Exception {
+        if (info == null || info.signatures == null || info.signatures.length == 0) return null;
+        return hex(MessageDigest.getInstance("SHA-256").digest(info.signatures[0].toByteArray()));
+    }
+
+    /** Replace the shared game program with the imported APK; per-space data is kept.
+     * The engine keeps one base.apk and native-library folder for all users, so one
+     * ordinary install into an already-installed space updates every space.
+     */
+    @SuppressWarnings("deprecation")
+    private void reinstall() throws Throwable {
+        requireApk();
+        final String pkg = selectedPackage;
+        Object manager = core().getClass().getMethod("getBPackageManager").invoke(null);
+        Method getInfo = manager.getClass().getMethod("getPackageInfo", String.class, int.class, int.class);
+        int first = -1;
+        PackageInfo current = null;
+        for (int n = 0; n < 5 && first < 0; n++) {
+            Object found = getInfo.invoke(manager, pkg, PackageManager.GET_SIGNATURES, n);
+            if (found instanceof PackageInfo) { first = n; current = (PackageInfo) found; }
+        }
+        if (first < 0) throw new IOException("没有已安装的空间，无需更新");
+        PackageInfo incoming = getPackageManager().getPackageArchiveInfo(selectedApk.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+        if (incoming == null || !pkg.equals(incoming.packageName)) throw new IOException("安装包无法读取，请重新导入");
+        String before = signer(current), after = signer(incoming);
+        append("Reinstall: installed=" + current.versionName + " / " + current.getLongVersionCode()
+            + " incoming=" + incoming.versionName + " / " + incoming.getLongVersionCode()
+            + " signerMatch=" + (before == null || after == null ? "unavailable" : String.valueOf(before.equals(after))));
+        // Same rule as an Android update: never replace the program with a differently signed one.
+        if (before != null && after != null && !before.equals(after))
+            throw new IOException("安装包签名与已安装的游戏不同，已取消，未更改任何空间");
+        copier.stopAll();
+        installInto(first);
+        final String label = incoming.versionName == null ? "" : " " + incoming.versionName;
+        runOnUiThread(() -> {
+            if (!isDestroyed()) {
+                Toast.makeText(this, "游戏已更新为" + label, Toast.LENGTH_SHORT).show();
+                refreshSnapshot();
+            }
+        });
+    }
+
     private void install(int space) throws Throwable {
+        installInto(space);
+        runOnUiThread(() -> {
+            if (!isDestroyed()) {
+                Toast.makeText(this, "空间 " + space + " 已安装", Toast.LENGTH_SHORT).show();
+                refreshSnapshot();
+            }
+        });
+    }
+
+    private void installInto(int space) throws Throwable {
         requireApk();
         Object engine = core();
         Object result = engine.getClass().getMethod("installPackageAsUser", File.class, int.class)
@@ -762,12 +866,6 @@ public class GameDiagnosticActivity extends Activity {
         append(s.toString());
         if (!result.getClass().getField("success").getBoolean(result))
             throw new IOException("空间 " + space + " 安装失败，详见运行诊断");
-        runOnUiThread(() -> {
-            if (!isDestroyed()) {
-                Toast.makeText(this, "空间 " + space + " 已安装", Toast.LENGTH_SHORT).show();
-                refreshSnapshot();
-            }
-        });
     }
 
     private void launch(int space) throws Throwable {
