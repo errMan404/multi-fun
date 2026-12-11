@@ -158,6 +158,7 @@ public class GameDiagnosticActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        SpaceKeepAliveService.syncIfEnabled(this);
         refreshSnapshot();
         copyUi.removeCallbacks(updateCopy);
         copyUi.post(updateCopy);
@@ -559,25 +560,43 @@ public class GameDiagnosticActivity extends Activity {
     }
 
     private void showMore() {
+        boolean keepAliveOn = SpaceKeepAliveService.isEnabled(this);
         new AlertDialog.Builder(this).setTitle("更多工具")
-            .setItems(new String[]{"刷新空间状态", "同步游戏资源（保留账号）", "批量复制空间（重置目标）", "容器测试工具", "关于多开空间", "切换条位置", "复制功能自检", "将军令联动检查", "独立将军令最小测试", "重新安装游戏（保留数据）"}, (d, index) -> {
+            .setItems(new String[]{
+                "刷新空间状态",
+                "同步游戏资源（保留账号）",
+                "批量复制空间（重置目标）",
+                "后台防杀保活（" + (keepAliveOn ? "已开启" : "已关闭") + "）",
+                "容器测试工具",
+                "关于多开空间",
+                "切换条位置",
+                "复制功能自检",
+                "将军令联动检查",
+                "独立将军令最小测试",
+                "重新安装游戏（保留数据）"
+            }, (d, index) -> {
                 if (index == 0) refreshSnapshot();
                 else if (index == 1) showSyncTargets();
                 else if (index == 2) showCloneTargets();
-                else if (index == 3) startActivity(new Intent(this, DiagnosticActivity.class).putExtra("advanced_tools", true));
-                else if (index == 5) new AlertDialog.Builder(this).setTitle("切换条位置")
+                else if (index == 3) {
+                    boolean next = !SpaceKeepAliveService.isEnabled(this);
+                    SpaceKeepAliveService.setEnabled(this, next);
+                    Toast.makeText(this, next ? "已开启后台防杀保活" : "已关闭后台防杀保活", Toast.LENGTH_SHORT).show();
+                }
+                else if (index == 4) startActivity(new Intent(this, DiagnosticActivity.class).putExtra("advanced_tools", true));
+                else if (index == 6) new AlertDialog.Builder(this).setTitle("切换条位置")
                     .setMessage("拖动编号条左侧的六点手柄，可把整条控件移到方便的位置。位置会自动保存，所有空间共用。\n\n点击 0–4 仍可切换空间，青色表示当前空间。")
                     .setNeutralButton("恢复左下角", (dialog, which) -> SpaceSwitchBar.resetPosition(this))
                     .setPositiveButton("完成", null).show();
-                else if (index == 6) { openLog(); runWork("复制功能自检（独立临时数据）", () -> {
+                else if (index == 7) { openLog(); runWork("复制功能自检（独立临时数据）", () -> {
                     append(SpaceCopySelfTest.run(new File(getCacheDir(), "copy-self-test-" + UUID.randomUUID())));
                     append(SpaceCopyEngineTest.run(getApplicationContext()));
                 }); }
-                else if (index == 7) { openLog(); runWork("将军令联动检查", () -> append(MkeyLink.diagnostics(this))); }
-                else if (index == 8) startActivity(new Intent(this, MkeySandboxActivity.class));
-                else if (index == 9) showReinstall();
+                else if (index == 8) { openLog(); runWork("将军令联动检查", () -> append(MkeyLink.diagnostics(this))); }
+                else if (index == 9) startActivity(new Intent(this, MkeySandboxActivity.class));
+                else if (index == 10) showReinstall();
                 else new AlertDialog.Builder(this).setTitle("多开空间")
-                    .setMessage("管理五个独立游戏空间，在游戏内通过编号条快速切换。\n\n版本 4.4.11 · 游戏属性与多空间内存优化")
+                    .setMessage("管理五个独立游戏空间，在游戏内通过编号条快速切换。\n\n版本 4.4.12 · 默认开启后台防杀保活")
                     .setPositiveButton("完成", null).show();
             }).show();
     }

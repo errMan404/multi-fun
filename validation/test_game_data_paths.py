@@ -21,10 +21,13 @@ class GameDataPathsTests(unittest.TestCase):
             res_sync = validation / "engine-diagnostics/src/com/example/myapp/enginediag/SpaceResourceSync.java"
             launcher = validation / "engine-diagnostics/src/com/example/myapp/enginediag/GameSpaceLauncher.java"
             task_resume = validation / "engine-diagnostics/src/com/example/myapp/enginediag/SpaceTaskResume.java"
+            keep_alive_slot = validation / "engine-diagnostics/src/com/example/myapp/enginediag/SpaceKeepAliveSlot.java"
+            keep_alive_svc = validation / "engine-diagnostics/src/com/example/myapp/enginediag/SpaceKeepAliveService.java"
             harness = validation / "tests/GameDataPathsRegression.java"
             environment.run(environment.jdk / "bin/javac", "--release", "8", "-encoding", "UTF-8",
                 "-cp", environment.android_jar, "-d", target,
-                helper, device_id, copy_files, clone_mgr, res_sync, launcher, task_resume, harness)
+                helper, device_id, copy_files, clone_mgr, res_sync, launcher, task_resume,
+                keep_alive_slot, keep_alive_svc, harness)
             result = subprocess.run(environment.command(environment.jdk / "bin/java", "-cp",
                 str(target) + os.pathsep + str(environment.android_jar),
                 "com.example.myapp.enginediag.GameDataPathsRegression", str(target / "users")),

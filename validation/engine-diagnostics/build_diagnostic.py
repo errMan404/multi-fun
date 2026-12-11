@@ -392,11 +392,22 @@ ET.SubElement(app, "activity", {
     "{" + ns + "}exported": "false",
     "{" + ns + "}theme": "@style/SpaceHomeTheme",
 })
+ET.SubElement(app, "service", {
+    "{" + ns + "}name": "com.example.myapp.enginediag.SpaceKeepAliveService",
+    "{" + ns + "}exported": "false",
+    "{" + ns + "}process": ":black",
+})
+for slot in range(10):
+    ET.SubElement(app, "service", {
+        "{" + ns + "}name": f"com.example.myapp.enginediag.SpaceKeepAliveSlot$P{slot}",
+        "{" + ns + "}exported": "false",
+        "{" + ns + "}process": f":p{slot}",
+    })
 tree.write(manifest, encoding="utf-8", xml_declaration=True)
 yml = DECODED / "apktool.yml"
 text = yml.read_text(encoding="utf-8")
-text, n1 = re.subn(r"(?m)^(\s*versionCode:) .*$", r"\1 461", text)
-text, n2 = re.subn(r"(?m)^(\s*versionName:) .*$", r"\1 4.4.11-game-category", text)
+text, n1 = re.subn(r"(?m)^(\s*versionCode:) .*$", r"\1 462", text)
+text, n2 = re.subn(r"(?m)^(\s*versionName:) .*$", r"\1 4.4.12-keep-alive", text)
 assert n1 == 1 and n2 == 1
 yml.write_text(text, encoding="utf-8")
 shutil.copyfile(VALIDATION / "probe/build/compat-probe.apk", DECODED / "assets/diag-probe.apk")
@@ -429,7 +440,8 @@ provenance = {
     "upstream": "https://github.com/fdavids77/BlackBoxReborn",
     "release": "v2.1.0", "original_sha256": ORIGINAL_SHA256,
     "diagnostic_sha256": hashlib.sha256(signed.read_bytes()).hexdigest(),
-    "version_code": 461,
+    "version_code": 462,
+    "space_keep_alive": "Default-on foreground service in :black (SpaceKeepAliveService) that binds SpaceKeepAliveSlot$P0..P9 with BIND_IMPORTANT only for currently active game slots, elevating :black and all running background game spaces to PERCEPTIBLE_APP_ADJ (200) to prevent Android's 5-minute background excessive-CPU killer (limit=25) from terminating idle spaces.",
     "game_category_flags": "Declare android:appCategory=game, android:isGame=true, and android:largeHeap=true on the host application so Android/ColorOS treats multi-space game workloads under game memory budgets.",
     "space_sync_resume_fix": "Remove stale native proxy tasks in SpaceCloneManager.stopAll, prune dead-process TaskRecords in ActivityStack.synchronizeTasks with Binder ping checks, and propagate real IActivityManager.startActivity result codes in realStartActivityLocked.",
     "space_return_home": "Add a home button on SpaceSwitchBar so users can jump straight back to GameDiagnosticActivity without terminating running game spaces.",

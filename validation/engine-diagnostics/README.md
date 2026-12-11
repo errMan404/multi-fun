@@ -1,5 +1,16 @@
 # 鸿蒙手机安卓多开：容器验证记录
 
+## 2026-12-11：默认开启后台防杀保活，解决 5 分钟后台高 CPU 查杀（v462）
+
+v461 在真机上五开连续运行约 1 小时、总 PSS 达 7.24 GiB 全程未触发 `o-kill(109)` 内存异常查杀；但在连续 6 分钟停留在空间 0 未切换其他 4 个空间后，Android 原生 `ActivityManagerService` 以 `REASON_EXCESSIVE_RESOURCE_USAGE / SUBREASON_EXCESSIVE_CPU`（`excessive cpu ~155s during 300s, limit=25`）同时终止了处于普通后台（`oom_adj=450~900`）的 `:p1–:p4`，并导致 `:p3` 残留重启错位。
+
+v462 新增默认开启的后台防杀保活：
+1. 新增 `SpaceKeepAliveService`（运行于 `:black` 前台服务，静默通知栏常驻，提供一键“停止保活”）及轻量槽位服务 `SpaceKeepAliveSlot$P0..P9`。
+2. 仅对 `BProcessManagerService` 中当前实际存活的 `com.netease.mhxyhtb` 进程槽位建立 `BIND_AUTO_CREATE | BIND_IMPORTANT` 绑定，不拉起空闲槽位；进程退出或 `SpaceCloneManager.stopAll()` 停止游戏前自动解绑释放。
+3. 打开首页或切换游戏空间时自动启用（无需手动点击），并在「更多工具」保留开关。
+
+构建、6/6 单元测试和 `adb install -r` 覆盖安装通过；手机实测打开首页自动拉起前台保活通知，进入空间 0 并切至空间 3（空间 3 恢复正常打开）后，`dumpsys activity oom` 确认后台空间 0（`:p0`）提升为 **`oom_adj=0 / state=FGS / cached=false`**，`:black` 提升为 **`oom_adj=200 / state=FGS`**，且未拉起多余空闲槽位。
+
 ## 2026-12-11：声明游戏应用属性与大堆配置（v461）
 
 五账号全进入游戏场景后总 RSS 达到约 6.5 GB，实测 OnePlus ColorOS 的 `com.oplus.athena`（`memory_exception_channel`）下发 `o-kill(109)` 强杀了 `top.niunaijun.blackbox` 同一 UID 下的全部 8 个进程（含前台游戏进程）。检查发现宿主清单未声明游戏类应用属性。

@@ -280,30 +280,35 @@ final class SpaceCloneManager {
 
     /** Close the game in every space and wait until its processes have exited. */
     void stopAll() throws Exception {
-        Object core = core(), am = core.getClass().getMethod("getBActivityManager").invoke(null);
-        Set<Integer> pids = new HashSet<>();
-        for (int n = 0; n < 5; n++) {
-            Object processes = am.getClass().getMethod("getRunningAppProcesses", String.class, int.class)
-                .invoke(am, GameSpaceLauncher.GAME, n);
-            if (processes == null) throw new IOException("无法确认游戏进程状态，请稍后重试");
-            List<?> list = (List<?>) processes.getClass().getField("mAppProcessInfoList").get(processes);
-            for (Object process : list) pids.add(((ActivityManager.RunningAppProcessInfo) process).pid);
-            core.getClass().getMethod("stopPackage", String.class, int.class).invoke(core, GameSpaceLauncher.GAME, n);
+        SpaceKeepAliveService.suspend(context);
+        try {
+            Object core = core(), am = core.getClass().getMethod("getBActivityManager").invoke(null);
+            Set<Integer> pids = new HashSet<>();
+            for (int n = 0; n < 5; n++) {
+                Object processes = am.getClass().getMethod("getRunningAppProcesses", String.class, int.class)
+                    .invoke(am, GameSpaceLauncher.GAME, n);
+                if (processes == null) throw new IOException("无法确认游戏进程状态，请稍后重试");
+                List<?> list = (List<?>) processes.getClass().getField("mAppProcessInfoList").get(processes);
+                for (Object process : list) pids.add(((ActivityManager.RunningAppProcessInfo) process).pid);
+                core.getClass().getMethod("stopPackage", String.class, int.class).invoke(core, GameSpaceLauncher.GAME, n);
+            }
+            ActivityManager nativeAm = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            long deadline = SystemClock.elapsedRealtime() + 5000;
+            while (true) {
+                List<ActivityManager.RunningAppProcessInfo> running = nativeAm.getRunningAppProcesses();
+                if (running == null) throw new IOException("无法确认游戏已关闭");
+                boolean alive = false;
+                for (ActivityManager.RunningAppProcessInfo process : running) if (pids.contains(process.pid)) alive = true;
+                if (!alive) break;
+                if (SystemClock.elapsedRealtime() >= deadline) throw new IOException("游戏尚未退出，未开始覆盖目标数据");
+                Thread.sleep(100);
+            }
+            // Also remove stale native proxy tasks left behind after killing virtual game processes,
+            // so subsequent launches do not attempt to reorder or start inside a dead-caller task.
+            removeProxyTasks(nativeAm);
+        } finally {
+            SpaceKeepAliveService.clearSuspend(context);
         }
-        ActivityManager nativeAm = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-        long deadline = SystemClock.elapsedRealtime() + 5000;
-        while (true) {
-            List<ActivityManager.RunningAppProcessInfo> running = nativeAm.getRunningAppProcesses();
-            if (running == null) throw new IOException("无法确认游戏已关闭");
-            boolean alive = false;
-            for (ActivityManager.RunningAppProcessInfo process : running) if (pids.contains(process.pid)) alive = true;
-            if (!alive) break;
-            if (SystemClock.elapsedRealtime() >= deadline) throw new IOException("游戏尚未退出，未开始覆盖目标数据");
-            Thread.sleep(100);
-        }
-        // Also remove stale native proxy tasks left behind after killing virtual game processes,
-        // so subsequent launches do not attempt to reorder or start inside a dead-caller task.
-        removeProxyTasks(nativeAm);
     }
 
     private void removeProxyTasks(ActivityManager nativeAm) {

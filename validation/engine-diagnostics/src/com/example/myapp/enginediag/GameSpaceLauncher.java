@@ -51,6 +51,7 @@ public final class GameSpaceLauncher {
             int result = (Integer) start.invoke(manager, space, intent, null, null, null, -1, -1, options);
             source.overridePendingTransition(0, 0);
             if (result < 0) throw new IOException("空间 " + space + " 切换失败（" + result + "）");
+            SpaceKeepAliveService.syncIfEnabled(source);
             return result;
         }
     }

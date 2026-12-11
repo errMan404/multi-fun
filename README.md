@@ -1,6 +1,6 @@
 # multi-fun / 多开空间
 
-Android 多空间调试原型，支持五个游戏空间、无动画切换和独立将军令空间。当前版本为 **v461 / 4.4.11-game-category**。
+Android 多空间调试原型，支持五个游戏空间、无动画切换和独立将军令空间。当前版本为 **v462 / 4.4.12-keep-alive**。
 
 这是 Android APK 工程。此前在鸿蒙卓易通环境中验证，目前也在原生 Android 16 手机上调试。工程使用固定版本的 BlackBoxReborn APK、解包基线、Python 补丁和 Java 辅助代码构建，不使用 Gradle。
 
@@ -11,6 +11,8 @@ Android 多空间调试原型，支持五个游戏空间、无动画切换和独
 - 原生 Android 16 上修复验证码网页联网权限识别，用户确认验证图能够出现。
 
 原生 Android 的完整游戏授权、空间 1–4 的真实授权、并发授权和长期恢复仍需继续验证。
+
+v462 默认开启「后台防杀保活」（`SpaceKeepAliveService` 运行于 `:black` 前台服务，仅对当前已运行的游戏进程槽位 `:p0–:p9` 通过 `SpaceKeepAliveSlot` 建立 `BIND_IMPORTANT` 绑定，将后台游戏空间与 `:black` 提升至 `state=FGS` / `oom_adj=0~200`），避免 Android 原生 5 分钟后台高 CPU 查杀（`EXCESSIVE CPU USAGE, limit=25`）在长时间停留在单一空间时终止其他 4 个后台游戏进程；同步资源/批量复制/更新游戏停止进程前会自动解绑释放槽位，并保留通知栏「停止保活」与「更多工具」手动开关。
 
 v461 为宿主应用声明标准 `android:appCategory="game"`、`android:isGame="true"` 与 `android:largeHeap="true"`，用于配合手机游戏助手与后台耗电白名单，降低 ColorOS `com.oplus.athena` 将五开聚合内存误判为非游戏应用内存泄漏（`o-kill(109)`）的概率。
 

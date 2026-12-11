@@ -120,6 +120,7 @@ public final class SpaceSwitchBar extends LinearLayout {
             int user = (Integer) thread.getMethod("getUserId").invoke(null);
             if (user < 0 || user > 4 || activity.isFinishing() || activity.isDestroyed()) return;
             SpaceTaskResume.onResumed(activity, user);
+            SpaceKeepAliveService.syncIfEnabled(activity);
             View decor = activity.getWindow().getDecorView();
             event("resume space=" + user + " activity=" + activity.getClass().getName()
                 + " decor=" + decor.getClass().getName() + " size=" + decor.getWidth() + "x" + decor.getHeight());
