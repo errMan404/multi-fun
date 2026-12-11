@@ -17,7 +17,16 @@ import java.util.concurrent.Executors;
 /** One application-owned worker with a durable rollback journal; no account data is logged. */
 final class SpaceCloneManager {
     private static SpaceCloneManager singleton;
-    private static final Set<String> EXCLUDED = new HashSet<>(Arrays.asList("lib", "cache", "code_cache"));
+    private static final Set<String> EXCLUDED = new HashSet<>(Arrays.asList(
+        "lib", "cache", "code_cache", "shared_prefs", "databases", "no_backup"));
+    private static final Set<String> EXCLUDED_FILES = new HashSet<>(Arrays.asList(
+        "messiah_app_file_directory", "tmpres", "Index", "netease_data", "chess_data",
+        "ntunisdk_so_uuids", "uniTrace", "unisdk_push", "downloads", "crashhunter_config"));
+    private static final Set<String> EXCLUDED_TMPBASE = new HashSet<>(Arrays.asList(
+        "playerdb.db", "xy1.conf", "xy1.ini", "data", "Log", "log", "CrashDump",
+        "mh.ini", "hdata.llh", ".\\ccvideo\\hist.dat"));
+    private static final Set<String> EXCLUDED_EXTERNAL_FILES = new HashSet<>(Arrays.asList(
+        "DeviceId.txt", "netease", "orbit", "qCrash", "aas.pkg", "mpay.pkg"));
     private final Context context;
     private final File journalFile;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -132,7 +141,7 @@ final class SpaceCloneManager {
             journal.put("phase", "committed"); save(journal); committed = true;
             transaction.cleanup();
             new AtomicFile(journalFile).delete();
-            result = "已复制到 " + targets.length + " 个空间。首次打开仍可能需要重新登录或检查资源。";
+            result = "已复制游戏资源到 " + targets.length + " 个空间，账号与设备标识已保持独立，首次进入请各自登录。";
             message = result;
         } catch (Throwable error) {
             try {
@@ -184,8 +193,10 @@ final class SpaceCloneManager {
         for (int n = 0; n < targets.length(); n++) for (String method : methods) {
             File destination = dataDir(method, targets.getInt(n));
             boolean original = originals == null ? destination.exists() : originals.getBoolean(pairs.size());
+            final String rootMethod = method;
             pairs.add(new SpaceCopyFiles.Pair(dataDir(method, source), destination,
-                journal.getString("id"), EXCLUDED, original));
+                journal.getString("id"), EXCLUDED, original,
+                path -> shouldCopyGamePath(rootMethod, path)));
         }
         return new SpaceCopyFiles(pairs, new SpaceCopyFiles.Observer() {
             @Override public void progress(long bytes, long expected) {
@@ -195,6 +206,41 @@ final class SpaceCloneManager {
             }
             @Override public void checkpoint(String step, int index) { if (!recovering) checkCancel(); }
         });
+    }
+
+    /** Exclude account, role, WebView, device-ID and stale path caches when cloning spaces. */
+    static boolean shouldCopyGamePath(String rootMethod, String relativePath) {
+        if ("getDeDataDir".equals(rootMethod)) return false;
+        if ("getDataDir".equals(rootMethod)) {
+            if (relativePath.startsWith("app_webview")) return false;
+            if (relativePath.startsWith("files/")) {
+                String sub = relativePath.substring("files/".length());
+                int slash = sub.indexOf('/');
+                String top = slash < 0 ? sub : sub.substring(0, slash);
+                if (EXCLUDED_FILES.contains(top) || top.startsWith(".space-isolation-tmpres-")) return false;
+                if (slash < 0 && top.matches("\\d+@\\d+")) return false;
+                if (sub.startsWith("tmpbase/")) {
+                    String inner = sub.substring("tmpbase/".length());
+                    int innerSlash = inner.indexOf('/');
+                    String innerTop = innerSlash < 0 ? inner : inner.substring(0, innerSlash);
+                    if (EXCLUDED_TMPBASE.contains(innerTop)
+                        || (innerTop.startsWith("mhmain_watchdog_") && innerTop.endsWith(".log"))) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        if ("getExternalDataDir".equals(rootMethod)) {
+            if (relativePath.startsWith("files/")) {
+                String sub = relativePath.substring("files/".length());
+                int slash = sub.indexOf('/');
+                String top = slash < 0 ? sub : sub.substring(0, slash);
+                if (EXCLUDED_EXTERNAL_FILES.contains(top)) return false;
+            }
+            return true;
+        }
+        return true;
     }
 
     private void validate(JSONObject journal) throws Exception {
@@ -244,9 +290,10 @@ final class SpaceCloneManager {
             for (Object process : list) pids.add(((ActivityManager.RunningAppProcessInfo) process).pid);
             core.getClass().getMethod("stopPackage", String.class, int.class).invoke(core, GameSpaceLauncher.GAME, n);
         }
+        ActivityManager nativeAm = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         long deadline = SystemClock.elapsedRealtime() + 5000;
         while (true) {
-            List<ActivityManager.RunningAppProcessInfo> running = ((ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE)).getRunningAppProcesses();
+            List<ActivityManager.RunningAppProcessInfo> running = nativeAm.getRunningAppProcesses();
             if (running == null) throw new IOException("无法确认游戏已关闭");
             boolean alive = false;
             for (ActivityManager.RunningAppProcessInfo process : running) if (pids.contains(process.pid)) alive = true;
@@ -254,6 +301,38 @@ final class SpaceCloneManager {
             if (SystemClock.elapsedRealtime() >= deadline) throw new IOException("游戏尚未退出，未开始覆盖目标数据");
             Thread.sleep(100);
         }
+        // Also remove stale native proxy tasks left behind after killing virtual game processes,
+        // so subsequent launches do not attempt to reorder or start inside a dead-caller task.
+        removeProxyTasks(nativeAm);
+    }
+
+    private void removeProxyTasks(ActivityManager nativeAm) {
+        String hostPkg = context.getPackageName();
+        try {
+            for (ActivityManager.AppTask task : nativeAm.getAppTasks()) {
+                ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                if (info != null && info.baseIntent != null && info.baseIntent.getComponent() != null
+                        && hostPkg.equals(info.baseIntent.getComponent().getPackageName())
+                        && info.baseIntent.getComponent().getClassName().contains(".proxy.")) {
+                    task.finishAndRemoveTask();
+                }
+            }
+            long deadline = SystemClock.elapsedRealtime() + 1500;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                boolean hasProxyTask = false;
+                for (ActivityManager.AppTask task : nativeAm.getAppTasks()) {
+                    ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                    if (info != null && info.baseIntent != null && info.baseIntent.getComponent() != null
+                            && hostPkg.equals(info.baseIntent.getComponent().getPackageName())
+                            && info.baseIntent.getComponent().getClassName().contains(".proxy.")) {
+                        hasProxyTask = true;
+                        break;
+                    }
+                }
+                if (!hasProxyTask) break;
+                Thread.sleep(50);
+            }
+        } catch (Throwable ignored) { }
     }
 
     private void requireCapacity(List<SpaceCopyFiles.Pair> pairs) throws Exception {

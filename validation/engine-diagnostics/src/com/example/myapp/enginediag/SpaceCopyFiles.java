@@ -11,18 +11,27 @@ final class SpaceCopyFiles {
         void checkpoint(String step, int index) throws Exception;
     }
 
+    interface Filter {
+        boolean accept(String relativePath);
+    }
+
     static final class Pair {
         final File source, target, stage, backup;
         final Set<String> excluded;
+        final Filter filter;
         final boolean original;
         private Map<String, Stamp> inventory;
         long bytes;
 
         Pair(File source, File target, String id, Set<String> excluded) throws IOException {
-            this(source, target, id, excluded, target.exists());
+            this(source, target, id, excluded, target.exists(), null);
         }
 
         Pair(File source, File target, String id, Set<String> excluded, boolean original) throws IOException {
+            this(source, target, id, excluded, original, null);
+        }
+
+        Pair(File source, File target, String id, Set<String> excluded, boolean original, Filter filter) throws IOException {
             if (!id.matches("[a-zA-Z0-9-]+")) throw new IOException("Invalid copy identifier");
             rejectLink(source); rejectLink(target);
             this.source = source.getCanonicalFile();
@@ -31,11 +40,12 @@ final class SpaceCopyFiles {
             this.stage = new File(this.target.getParentFile(), ".space-copy-" + id + "-" + target.getName() + ".new");
             this.backup = new File(this.target.getParentFile(), ".space-copy-" + id + "-" + target.getName() + ".old");
             this.excluded = new HashSet<>(excluded);
+            this.filter = filter;
             this.original = original;
         }
 
         void inspect() throws IOException {
-            inventory = inventory(source, excluded);
+            inventory = inventory(source, excluded, filter);
             bytes = 0;
             for (Stamp stamp : inventory.values()) if (!stamp.directory) bytes = Math.addExact(bytes, stamp.size);
         }
@@ -86,7 +96,7 @@ final class SpaceCopyFiles {
             }
         }
         for (Pair pair : pairs) {
-            Map<String, Stamp> now = inventory(pair.source, pair.excluded);
+            Map<String, Stamp> now = inventory(pair.source, pair.excluded, pair.filter);
             if (!now.keySet().equals(pair.inventory.keySet())) throw new IOException("Source file list changed");
             for (String key : now.keySet()) if (!pair.inventory.get(key).same(now.get(key)))
                 throw new IOException("Source changed; copy was not applied");
@@ -154,26 +164,27 @@ final class SpaceCopyFiles {
         output.setLastModified(stamp.modified);
     }
 
-    private static Map<String, Stamp> inventory(File root, Set<String> excluded) throws IOException {
+    private static Map<String, Stamp> inventory(File root, Set<String> excluded, Filter filter) throws IOException {
         rejectLink(root);
         Map<String, Stamp> result = new LinkedHashMap<>();
         if (!root.exists()) return result;
         if (!root.isDirectory()) throw new IOException("Expected a data directory");
-        collect(root, "", result, excluded);
+        collect(root, "", result, excluded, filter);
         return result;
     }
 
-    private static void collect(File directory, String prefix, Map<String, Stamp> result, Set<String> excluded) throws IOException {
+    private static void collect(File directory, String prefix, Map<String, Stamp> result, Set<String> excluded, Filter filter) throws IOException {
         File[] files = directory.listFiles();
         if (files == null) throw new IOException("Cannot read source directory");
         Arrays.sort(files, Comparator.comparing(File::getName));
         for (File file : files) {
             if (prefix.isEmpty() && excluded.contains(file.getName())) continue;
+            String path = prefix + file.getName();
+            if (filter != null && !filter.accept(path)) continue;
             rejectLink(file);
             if (!file.isDirectory() && !file.isFile()) throw new IOException("Unsupported data entry; source left unchanged");
-            String path = prefix + file.getName();
             result.put(path, new Stamp(file));
-            if (file.isDirectory()) collect(file, path + "/", result, Collections.emptySet());
+            if (file.isDirectory()) collect(file, path + "/", result, Collections.emptySet(), filter);
         }
     }
 

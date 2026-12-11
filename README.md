@@ -1,6 +1,6 @@
 # multi-fun / 多开空间
 
-Android 多空间调试原型，支持五个游戏空间、无动画切换和独立将军令空间。当前版本为 **v454 / 4.4.4-device-permission**。
+Android 多空间调试原型，支持五个游戏空间、无动画切换和独立将军令空间。当前版本为 **v461 / 4.4.11-game-category**。
 
 这是 Android APK 工程。此前在鸿蒙卓易通环境中验证，目前也在原生 Android 16 手机上调试。工程使用固定版本的 BlackBoxReborn APK、解包基线、Python 补丁和 Java 辅助代码构建，不使用 Gradle。
 
@@ -11,6 +11,16 @@ Android 多空间调试原型，支持五个游戏空间、无动画切换和独
 - 原生 Android 16 上修复验证码网页联网权限识别，用户确认验证图能够出现。
 
 原生 Android 的完整游戏授权、空间 1–4 的真实授权、并发授权和长期恢复仍需继续验证。
+
+v461 为宿主应用声明标准 `android:appCategory="game"`、`android:isGame="true"` 与 `android:largeHeap="true"`，用于配合手机游戏助手与后台耗电白名单，降低 ColorOS `com.oplus.athena` 将五开聚合内存误判为非游戏应用内存泄漏（`o-kill(109)`）的概率。
+
+v460 修复同步资源/批量复制/更新游戏关闭进程后无法再次进入空间的问题：`SpaceCloneManager.stopAll()` 终止游戏进程后同时清理残留的原生代理任务栈（`finishAndRemoveTask()`），`ActivityStack.synchronizeTasks()` 接入 `SpaceTaskResume.pruneDeadTasks()` 并通过 `pingBinder()` 校验存活进程，同时修复 `realStartActivityLocked` 丢弃 `ActivityManager.startActivity` 负返回码（如 `-94`）导致无法自动回退的问题；顺带消除首页空闲时的 250 ms 重复刷新。
+
+v459 在游戏内悬浮切换条右侧新增「返回首页」图标按钮（`[0][1][2][3][4] | [⌂]`），点击可无动画切回多开空间首页，同时保持已运行的游戏空间在后台存活，再次点击即可无缝恢复。
+
+v458 新增首页「同步资源」（一处更新，多空间复用）功能：在一个空间完成客户端热更后，可按文件大小与修改时间做增量同步（逐文件 SHA-256 校验与原子替换，仅拷贝变化和缺失的游戏资源包，自动清理目标旧补丁文件并备份旧 `tmpres`），同时严格保留目标空间的账号、登录态、角色缓存、WebView 与独立 `android_id`，仅选择性同步 `Cocos2dxPrefsFile.xml` 中白名单内的补丁版本键。
+
+v455–v457 在游戏进程初始化、游戏代码运行前，将已复制的 `messiah_app_file_directory` 目录缓存改为当前空间自己的文件目录，并把旧 `tmpres` 解包脚本缓存（含早于当前 `base.apk` 的残留缓存）移到同级备份，供游戏从现有资源包重新生成；按游戏空间（0–4）稳定派生独立的 `Settings` `android_id`（不影响空间 5 将军令）；并在批量复制时排除账号、角色、WebView、设备标识与路径缓存，避免空间之间互相干扰。活动恢复代理同时随其活动记录保留，避免固定大小缓存淘汰仍在运行的空间；恢复时核对请求空间与目标空间。详见开发记录。
 
 ## 构建
 

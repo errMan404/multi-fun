@@ -3,8 +3,10 @@ package com.example.myapp.enginediag;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.ColorDrawable;
@@ -61,6 +63,7 @@ public final class SpaceSwitchBar extends LinearLayout {
     private final int touchSlop;
     private static final String POSITION_FILE = "space-switch-position.bin";
     private final TextView[] numbers = new TextView[5];
+    private final View homeButton;
     private final View.OnLayoutChangeListener layoutListener =
         (v, l, t, r, b, ol, ot, or, ob) -> updatePosition();
     private boolean active = true;
@@ -208,6 +211,49 @@ public final class SpaceSwitchBar extends LinearLayout {
             addView(number, params);
             numbers[space] = number;
         }
+        View divider = new View(activity);
+        divider.setBackgroundColor(0x556E8198);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(dp(1), dp(22));
+        dividerParams.leftMargin = dp(6);
+        dividerParams.rightMargin = dp(6);
+        addView(divider, dividerParams);
+
+        homeButton = new View(activity) {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path path = new Path();
+            @Override protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float d = getResources().getDisplayMetrics().density;
+                float cx = getWidth() / 2f;
+                float cy = getHeight() / 2f;
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                paint.setStrokeWidth(1.9f * d);
+                paint.setColor(isEnabled() ? Color.WHITE : 0x80FFFFFF);
+                path.reset();
+                // Roof
+                path.moveTo(cx - 8.5f * d, cy - 0.5f * d);
+                path.lineTo(cx, cy - 7.5f * d);
+                path.lineTo(cx + 8.5f * d, cy - 0.5f * d);
+                // House body
+                path.moveTo(cx - 6f * d, cy + 0.8f * d);
+                path.lineTo(cx - 6f * d, cy + 7.2f * d);
+                path.lineTo(cx + 6f * d, cy + 7.2f * d);
+                path.lineTo(cx + 6f * d, cy + 0.8f * d);
+                // Door
+                path.moveTo(cx - 2.1f * d, cy + 7.2f * d);
+                path.lineTo(cx - 2.1f * d, cy + 2.8f * d);
+                path.lineTo(cx + 2.1f * d, cy + 2.8f * d);
+                path.lineTo(cx + 2.1f * d, cy + 7.2f * d);
+                canvas.drawPath(path, paint);
+            }
+        };
+        homeButton.setBackground(background(0x66455264, 9, 0));
+        homeButton.setContentDescription("返回多开空间首页");
+        if (Build.VERSION.SDK_INT >= 26) homeButton.setTooltipText("返回多开空间首页");
+        homeButton.setOnClickListener(v -> returnHome());
+        addView(homeButton, new LinearLayout.LayoutParams(dp(38), dp(38)));
         window = new PopupWindow(this, ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT, false);
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -362,7 +408,7 @@ public final class SpaceSwitchBar extends LinearLayout {
     private void switchTo(int target) {
         if (!active || switching || target == current) return;
         switching = true;
-        setNumbersEnabled(false);
+        setControlsEnabled(false);
         long started = SystemClock.elapsedRealtime();
         SWITCHES.execute(() -> {
             try {
@@ -382,14 +428,36 @@ public final class SpaceSwitchBar extends LinearLayout {
         });
     }
 
-    private void setNumbersEnabled(boolean enabled) {
+    private void returnHome() {
+        if (!active || switching) return;
+        switching = true;
+        setControlsEnabled(false);
+        try {
+            Context host = hostContext();
+            Intent intent = new Intent();
+            intent.setClassName(host.getPackageName(), GameDiagnosticActivity.class.getName());
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            activity.startActivity(intent);
+            activity.overridePendingTransition(0, 0);
+            event("return-home from=" + current);
+            postDelayed(this::releaseSwitch, 800);
+        } catch (Throwable error) {
+            failed(error);
+        }
+    }
+
+    private void setControlsEnabled(boolean enabled) {
         for (int space = 0; space < numbers.length; space++)
             numbers[space].setEnabled(enabled && space != current);
+        homeButton.setEnabled(enabled);
+        homeButton.invalidate();
     }
 
     private void releaseSwitch() {
         switching = false;
-        if (active) setNumbersEnabled(true);
+        if (active) setControlsEnabled(true);
     }
 
     private void failed(Throwable error) {

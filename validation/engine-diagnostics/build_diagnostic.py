@@ -123,6 +123,32 @@ text = text.replace(needle, """    move-object/from16 v18, v12
     move-object/from16 v20, v8
     move-object/from16 v21, p8
     invoke-static/range {v18 .. v21}, Lcom/example/myapp/enginediag/SpaceTaskResume;->moveToFront(Landroid/app/ActivityManager;ILjava/lang/Object;Landroid/os/Bundle;)V""")
+# Return the real ActivityManager startActivity result code instead of discarding it,
+# so SpaceTaskResume can detect dead-caller failures (e.g. -94) and fall back cleanly.
+real_start_call = "    invoke-interface/range {v0 .. v10}, Lblack/android/app/IActivityManagerContext;->startActivity(Ljava/lang/Object;Ljava/lang/String;Landroid/content/Intent;Ljava/lang/String;Landroid/os/IBinder;Ljava/lang/String;IILjava/lang/Object;Landroid/os/Bundle;)Ljava/lang/Integer;"
+assert text.count(real_start_call) == 1
+text = text.replace(real_start_call, real_start_call + """
+    move-result-object v0
+    if-eqz v0, :real_start_null
+    invoke-virtual {v0}, Ljava/lang/Integer;->intValue()I
+    move-result v11
+    :real_start_null""")
+# Prune virtual activity/task records whose process has exited whenever tasks synchronize.
+sync_end = """    invoke-interface {v0, v1}, Ljava/util/Map;->putAll(Ljava/util/Map;)V
+
+    .line 66
+    .line 67
+    .line 68
+    return-void"""
+assert text.count(sync_end) == 1
+text = text.replace(sync_end, """    invoke-interface {v0, v1}, Ljava/util/Map;->putAll(Ljava/util/Map;)V
+
+    invoke-static {v0}, Lcom/example/myapp/enginediag/SpaceTaskResume;->pruneDeadTasks(Ljava/util/Map;)V
+
+    .line 66
+    .line 67
+    .line 68
+    return-void""")
 old_signature = ".method private startActivityInNewTaskLocked(ILandroid/content/Intent;Landroid/content/pm/ActivityInfo;Landroid/os/IBinder;I)I"
 assert text.count(old_signature) == 1
 text = text.replace(old_signature, old_signature.replace(";I)I", ";ILandroid/os/Bundle;)I"))
@@ -157,6 +183,15 @@ method = method.replace(needle, needle + "\n\n    invoke-static {p2}, Lcom/examp
 text = text[:start] + method + text[end:]
 stack.write_text(text, encoding="utf-8")
 
+# Keep the resume proxy with each live activity instead of relying only on a
+# bounded global cache that can evict an older space during repeated logins.
+record = DECODED / "smali/top/niunaijun/blackbox/core/system/am/ActivityRecord.smali"
+text = record.read_text(encoding="utf-8")
+assert "spaceResumeProxy" not in text
+needle = "# instance fields\n"
+assert text.count(needle) == 1
+record.write_text(text.replace(needle, needle + ".field public spaceResumeProxy:Landroid/content/Intent;\n\n"), encoding="utf-8")
+
 # Anchor an application subwindow to the virtual game's decor after resume and
 # remove it on pause/destroy. The helper catches errors so lifecycle delivery
 # cannot be interrupted. No game APK or system-overlay permission is involved.
@@ -186,11 +221,54 @@ app_instrumentation.write_text(text, encoding="utf-8")
 # Cover all application-binding branches, including compatibility fallbacks.
 thread = DECODED / "smali/top/niunaijun/blackbox/app/BActivityThread.smali"
 text = thread.read_text(encoding="utf-8")
+needle = "    invoke-virtual {v5, v2}, Ltop/niunaijun/blackbox/core/IOCore;->enableRedirect(Landroid/content/Context;)V"
+assert text.count(needle) == 1
+text = text.replace(needle,
+    "    invoke-static {}, Lcom/example/myapp/enginediag/GameDataPaths;->prepare()V\n\n" + needle)
 pattern = r"(    iput-object ([pv]\d+), p0, Ltop/niunaijun/blackbox/app/BActivityThread;->mInitialApplication:Landroid/app/Application;)"
 text, count = re.subn(pattern, lambda m: m[1] +
     f"\n\n    invoke-static {{{m[2]}}}, Lcom/example/myapp/enginediag/SpaceSwitchBar;->install(Landroid/app/Application;)V", text)
 assert count == 3
 thread.write_text(text, encoding="utf-8")
+
+# Isolate Settings.Secure/System android_id per virtual game space (0-4) while leaving
+# Space 5 (Mkey) and host queries untouched.
+for stub_name, anchor in [
+    (
+        "SystemProviderStub.smali",
+        "    :cond_2\n"
+        "    iget-object p1, p0, Ltop/niunaijun/blackbox/fake/service/context/providers/SystemProviderStub;->mBase:Landroid/os/IInterface;\n\n"
+        "    .line 79\n    .line 80\n"
+        "    invoke-virtual {p2, p1, p3}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;\n\n"
+        "    .line 81\n    .line 82\n    .line 83\n"
+        "    move-result-object p1\n\n"
+        "    .line 84\n"
+        "    return-object p1",
+    ),
+    (
+        "ContentProviderStub.smali",
+        "    :try_start_1\n"
+        "    iget-object v1, p0, Ltop/niunaijun/blackbox/fake/service/context/providers/ContentProviderStub;->mBase:Landroid/os/IInterface;\n\n"
+        "    .line 177\n    .line 178\n"
+        "    invoke-virtual {p2, v1, p3}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;\n\n"
+        "    .line 179\n    .line 180\n    .line 181\n"
+        "    move-result-object p1\n"
+        "    :try_end_1\n"
+        "    .catchall {:try_start_1 .. :try_end_1} :catchall_1\n\n"
+        "    .line 182\n"
+        "    return-object p1",
+    ),
+]:
+    stub_file = DECODED / "smali/top/niunaijun/blackbox/fake/service/context/providers" / stub_name
+    text = stub_file.read_text(encoding="utf-8")
+    assert text.count(anchor) == 1, f"Unexpected anchor count in {stub_name}"
+    patched = anchor.replace(
+        "    return-object p1",
+        "    invoke-static {p2, p3, p1}, Lcom/example/myapp/enginediag/SpaceDeviceId;->filterProviderCall(Ljava/lang/reflect/Method;[Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\n\n"
+        "    move-result-object p1\n\n"
+        "    return-object p1",
+    )
+    stub_file.write_text(text.replace(anchor, patched, 1), encoding="utf-8")
 
 # Let the game discover the already-installed Android authenticator. The real
 # package manager keeps the authenticator's actual identity and permissions.
@@ -282,6 +360,9 @@ app = tree.getroot().find("application")
 app.set("{" + ns + "}label", "多开空间")
 app.set("{" + ns + "}icon", "@drawable/space_launcher")
 app.set("{" + ns + "}roundIcon", "@drawable/space_launcher")
+app.set("{" + ns + "}appCategory", "game")
+app.set("{" + ns + "}isGame", "true")
+app.set("{" + ns + "}largeHeap", "true")
 app.set("{" + ns + "}debuggable", "true")
 shutil.copytree(ROOT / "res", DECODED / "res", dirs_exist_ok=True)
 for node in list(app):
@@ -314,8 +395,8 @@ ET.SubElement(app, "activity", {
 tree.write(manifest, encoding="utf-8", xml_declaration=True)
 yml = DECODED / "apktool.yml"
 text = yml.read_text(encoding="utf-8")
-text, n1 = re.subn(r"(?m)^(\s*versionCode:) .*$", r"\1 454", text)
-text, n2 = re.subn(r"(?m)^(\s*versionName:) .*$", r"\1 4.4.4-device-permission", text)
+text, n1 = re.subn(r"(?m)^(\s*versionCode:) .*$", r"\1 461", text)
+text, n2 = re.subn(r"(?m)^(\s*versionName:) .*$", r"\1 4.4.11-game-category", text)
 assert n1 == 1 and n2 == 1
 yml.write_text(text, encoding="utf-8")
 shutil.copyfile(VALIDATION / "probe/build/compat-probe.apk", DECODED / "assets/diag-probe.apk")
@@ -348,7 +429,13 @@ provenance = {
     "upstream": "https://github.com/fdavids77/BlackBoxReborn",
     "release": "v2.1.0", "original_sha256": ORIGINAL_SHA256,
     "diagnostic_sha256": hashlib.sha256(signed.read_bytes()).hexdigest(),
-    "version_code": 454,
+    "version_code": 461,
+    "game_category_flags": "Declare android:appCategory=game, android:isGame=true, and android:largeHeap=true on the host application so Android/ColorOS treats multi-space game workloads under game memory budgets.",
+    "space_sync_resume_fix": "Remove stale native proxy tasks in SpaceCloneManager.stopAll, prune dead-process TaskRecords in ActivityStack.synchronizeTasks with Binder ping checks, and propagate real IActivityManager.startActivity result codes in realStartActivityLocked.",
+    "space_return_home": "Add a home button on SpaceSwitchBar so users can jump straight back to GameDiagnosticActivity without terminating running game spaces.",
+    "space_resource_sync": "Incrementally sync downloaded game assets and whitelisted Cocos2dxPrefsFile patch-version keys from one space to others with SHA-256 verification and atomic replacement while preserving each target space's accounts, roles, WebView storage and isolated device IDs.",
+    "space_data_paths": "Before game code runs, rebase only a known copied engine-directory hint to this virtual user's files directory, and retain any stale tmpres extracted-script cache (either copied or predating the installed base.apk) in a sibling backup so the engine rebuilds it from the existing resource packs. Isolate Settings android_id deterministically per game space (0-4) while leaving Space 5 (Mkey) unchanged, and exclude account/role/device-ID state during batch space copying.",
+    "space_resume_records": "Pin each live activity's original proxy intent on its server-side record, retain it beyond bounded cache eviction, and require the resumed virtual user to match the explicitly requested space.",
     "changes": ["Expose CopyExecutor exception", "Return stack trace in InstallResult", "Retain validated input baseCodePath after parser fallback", "Use legacy parser verified available on this device", "Add diagnostic launcher, parser inspection, and embedded own test APK", "Add unchanged game APK import, ABI/signature inspection, space install/launch, and own UID error logs", "Switch via user-aware task stack without the intermediate animated launcher", "Honor animation options when resuming existing tasks", "Remember the selected virtual space", "Add landscape bottom-left space numbers to each game window with active-space highlight and direct switching", "Remove the switch bar on activity pause/destroy and hide in portrait", "Replace the main diagnostic screen with a native space dashboard, real game icon and installation states, contextual entry action, and secondary package/diagnostic dialogs", "Keep the original launcher component and move probe tools behind the More menu", "Add app icon, Chinese name, and responsive wide-screen layout", "Add batch local space copying with staging, SHA-256 verification, cancellation, disk checks and durable rollback recovery", "Block game launches while copying or recovering and preserve source data", "Add a drag handle to reposition the space bar, normalized bounds-aware persistence shared across game processes, and a home-menu position reset", "Enable debugging for this test build"],
     "switch_transition": "Shared native task; directly restore the target live activity without capture, snapshot overlays, handoff polling or animation delays; zero custom animation options, FLAG_ACTIVITY_NO_ANIMATION and zero pending transitions on source and target; retain per-user task and data isolation; remove legacy disposable animation images on dashboard creation",
     "mkey_link": "Expose com.netease.mkey metadata to the game and route its host-owned provider to the normal Android provider path. Preserve real signatures, exported checks and permissions. Diagnostic output contains routing metadata, known SDK business status labels and field-presence/marker-match booleans, never credential values or free-form response text. Android RESULT_OK alone is not SDK success; integration requires device validation.",

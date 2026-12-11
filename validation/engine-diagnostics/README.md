@@ -1,5 +1,69 @@
 # 鸿蒙手机安卓多开：容器验证记录
 
+## 2026-12-11：声明游戏应用属性与大堆配置（v461）
+
+五账号全进入游戏场景后总 RSS 达到约 6.5 GB，实测 OnePlus ColorOS 的 `com.oplus.athena`（`memory_exception_channel`）下发 `o-kill(109)` 强杀了 `top.niunaijun.blackbox` 同一 UID 下的全部 8 个进程（含前台游戏进程）。检查发现宿主清单未声明游戏类应用属性。
+
+v461 在 `AndroidManifest.xml` `<application>` 上添加标准 `android:appCategory="game"`、`android:isGame="true"`、`android:largeHeap="true"`。构建、6/6 单元测试与 `adb install -r` 覆盖安装通过，设备 `dumpsys package` 已确认 `LARGE_HEAP` 与游戏属性生效（所有 5 个空间账号数据保持完好）。后续需在真机五开长时间挂机中观察是否仍触发 `o-kill(109)`；若仍触及单 UID 硬上限，则考虑双包名宿主（3+2）分摊内存。
+
+## 2026-12-11：修复同步资源后点击进入空间无响应（v460）
+
+用户反馈同步资源后点击“进入空间 0”无响应。抓取 `ActivityTaskManager` 日志定位到直接根因：同步前 `SpaceCloneManager.stopAll()` 仅杀掉了游戏子进程，但 Android 仍保留残留的原生共享游戏任务栈 `top.niunaijun.blackbox.task_affinity`（含已退出进程的代理 `ActivityRecord`），导致 BlackBox `ActivityStack.synchronizeTasks()` 未清理旧 `TaskRecord`，后续点击进入时沿用已死进程的 `IApplicationThread` 触发 `ActivityTaskManager` 报错 `Unable to find app for caller ... (pid=-1), result code=-94`；而上游 `realStartActivityLocked` 丢弃了该返回值并恒返回 `0`，使回退逻辑与错误提示均未触发。
+
+v460 从三层彻底修复：
+1. `SpaceCloneManager.stopAll()` 在等待所有游戏进程退出后，调用 `finishAndRemoveTask()` 移除所有残留的 `.proxy.` 原生任务栈并等待清理完成。
+2. `ActivityStack.synchronizeTasks()` 末尾接入 `SpaceTaskResume.pruneDeadTasks()`，结合 `isBinderAlive() && pingBinder()` 实时剔除已退出进程对应的 `ActivityRecord` / `TaskRecord`（即使后台被系统 LMK 杀进程也不会卡死）。
+3. `ActivityStack.realStartActivityLocked()` 改为真实返回 `IActivityManager.startActivity` 的整数结果码，使 `SpaceTaskResume` 遇负返回码可自动回退到新建任务路径；同时消除 `GameDiagnosticActivity.updateCopy` 在同步结束后的 250 ms 空转重绘。
+
+构建、6/6 单元测试和 `adb install -r` 覆盖安装通过；真机完整复现“空间 0/1/2 同驻任务栈 → 返回首页执行同步资源 → 立即点击进入空间 0”流程：同步后旧代理任务栈彻底清除，点击“进入空间 0”立即在新建任务中正常进入登录界面，无 `-94` 错误。
+
+## 2026-12-11：游戏内切换条增加返回首页按钮（v459）
+
+用户反馈进入游戏空间后无法直接返回「多开空间」首页。排查确认游戏代理活动位于独立任务栈 `top.niunaijun.blackbox.task_affinity`，与首页 `GameDiagnosticActivity` 的默认任务栈分离，悬浮切换条仅有 `0–4` 切换按钮。
+
+v459 在 `SpaceSwitchBar` 右侧增加分隔线与矢量小房子图标按钮（`contentDescription="返回多开空间首页"`），点击通过 `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP | FLAG_ACTIVITY_SINGLE_TOP` 无动画切回 `GameDiagnosticActivity` 任务栈，保持所有已启动的游戏空间在后台继续运行。构建、6/6 单元测试和 `adb install -r` 覆盖安装通过；手机实测在空间 1 内点击小房子图标立即回到首页（游戏进程 PID `30586` 保持存活），再点“进入空间 1”无缝恢复同一进程。
+
+## 2026-12-11：增量同步游戏资源（v458）
+
+针对多空间重复联网更新耗时问题，v458 新增“同步资源（一处更新，多空间复用）”方案。由于游戏进程对 `.wpk`/`.idx` 资源包以读写模式打开，跨空间直连共享同一目录存在并发写冲突风险，因此采用安全本地增量同步：
+
+1. 新增 `SpaceResourceSync`：按 `(length, lastModified)` 对比跳过未变化文件，仅复制新增或更新的游戏资源（`files/tmpbase/` 排除 `playerdb.db`、`xy1.conf`、`xy1.ini`、`data`、`Log`、`log`、`CrashDump`、`mh.ini`、`hdata.llh` 等用户态运行时文件，以及 `Engine`、`ffmpeg`、`filter`、`warres`、`GameTheme*.skin`、`editbox_font_*.ttf`、`cloud.json`、`dump_config_override.txt`）；采用同目录临时文件 + SHA-256 校验 + `fsync` + 保留修改时间 + 原子替换，并删除目标中已废弃的旧资源文件。
+2. 仅将来源空间 `shared_prefs/Cocos2dxPrefsFile.xml` 中的补丁/版本/分支白名单键（如 `last_finish_patch_ver_key`、`last_run_patch_ver_key_2`、`last_g1_max_ver`、`latest_patch1_g1`、`Branch`、`need_finish_patch_key` 等）选择性合并至目标空间，不复制 `login_uuid`、账号、角色、WebView、SDK 缓存或设备标识；若资源发生变更则将目标旧 `files/tmpres` 移至 `.space-isolation-tmpres-<UUID>` 供重建。
+3. 首页卡片网格第 6 格升级为“同步资源”入口（“批量复制空间（重置目标）”保留在右上角“更多工具”中），同步前自动关闭运行中的游戏并注册未安装目标，复用进度弹窗与取消控制。
+
+回归测试（`test_game_data_paths.py` 与 `GameDataPathsRegression` 新增增量跳过/更新/删旧/白名单合并/账号哨兵保留校验）6/6 全部通过；构建签名并 `adb install -r` 覆盖安装 v458 后，在 OnePlus PLC110 上完成端到端验证：
+- 空间 0 → 空间 1 首次增量同步约 3.6 GB 资源并完成 SHA-256 校验耗时约 3 秒；再次触发同步预览并执行显示跳过 2320 个相同文件（4.6 GB）、增量复制 0 文件。
+- 空间 1 `Cocos2dxPrefsFile.xml` 成功合并 `last_finish_patch_ver_key=1.0.88`、`Branch=1` 等补丁键，未渗入空间 0 的 `login_uuid`。
+- 启动空间 1 后，获得独立隔离的 `ANDROID_ID` / `getUDID=1e339a933957eaf9`、独立 `login_uuid` 与 `first_deviceId_cached`，打开文件句柄仅指向 `blackbox/data/user/1/`（跨空间为 `0`），**跳过 328.6 MB 更新直接进入 `2.7.3(1.0.88.0)` 空白网易登录页**；空间 5 将军令数据完好未动。
+
+## 2026-12-11：全空间隔离加固与设备 ID 独立化（v457）
+
+在修复空间 2 黑屏后，实测空间 1/2/4 可进入游戏，空间 0 因残留 v455 之前的跨空间 `files/Index` 与角色文件提示“数据异常，请重新登录角色所属账号”，空间 3 停留在“加载中，请稍候……”并退回选角页；同时排查发现 5 个空间因早先批量复制及上游 `AndroidIdProxy` 空实现，共享完全相同的 `ANDROID_ID`、外部 `DeviceId.txt`、`UNISDK DeviceUtils.xml`（`first_deviceId_cached`）与 `Cocos2dxPrefsFile.xml`（`login_uuid`）。
+
+v457 完成两项结构性隔离：
+1. 新增 `SpaceDeviceId` 并接入 `SystemProviderStub` 与 `ContentProviderStub`（含嵌套代理幂等保护），为游戏空间 0–4 按空间编号确定性派生独立的 16 位十六进制 `Settings` `android_id`；空间 5 官方将军令保持原设备标识不变。
+2. 调整 `SpaceCloneManager` / `SpaceCopyFiles` 的复制过滤规则，后续批量复制仅复制游戏资源与引擎配置，不再复制 `shared_prefs`、`databases`、`no_backup`、`app_webview*`、`user_de`、`messiah_app_file_directory`、`tmpres`、`Index`、角色文件、`playerdb.db`、`xy1.conf`、`DeviceId.txt` 等账号/角色/设备状态。
+
+经用户明确同意，在保留各空间约 3.5–3.7 GB `files/tmpbase/res` 资源包及空间 5 将军令数据的前提下，清理了空间 0–4 的残留用户态与设备标识。回归测试、构建签名与覆盖安装 v457 通过；手机实测空间 0 与空间 3 均生成各自独立的 `ANDROID_ID`、`getUDID`、`first_deviceId_cached` 与 `login_uuid`，跨空间打开文件句柄为 `0`，并正常进入空白网易登录界面。
+
+## 2026-12-11：空间 2 残留旧 `tmpres` 黑屏修复（v456）
+
+设备实测发现空间 2 启动后仍停在黑屏。排查确认空间 2 的 `files/messiah_app_file_directory` 在早期未包含 `tmpres` 备份的调试版本中已于 `00:49` 改为自身路径，导致 v455 认为目录已正确而直接跳过，使 `files/tmpres` 仍保留 12 月 9 日旧 APK（早于 `base.apk` 的 `00:54` 更新时间）解包出的 100 个旧脚本文件，而其余四个正常空间均为更新后重建的 7 个文件。
+
+v456 在 `GameDataPaths` 中补充了基于共享 `base.apk` 修改时间的过期判定：即使 `messiah_app_file_directory` 已指向当前空间，只要整个 `files/tmpres` 目录树中最新修改时间仍早于当前 `base.apk`，同样将其移至 `.space-isolation-tmpres-<UUID>` 同级备份，供游戏重新解包，不改写账号数据、资源包或游戏 APK。补充回归测试覆盖过期 `tmpres`、新嵌套脚本保活、无关目录忽略和符号链接拒绝；构建签名并覆盖安装 v456 后，手机实测空间 2 日志输出 `engine directory user=2 repaired=true`，自动重建 7 个新缓存文件并恢复到 2.7.3 选角界面。
+
+## 2026-12-11：复制空间后的目录串用与恢复失败（v455）
+
+用户报告空间 3 选择其他角色后，进入时显示空间 1 的角色，编号仍高亮 3；两个空间使用不同网易账号，随后又出现切换失败。只读检查发现空间 1–4 的 `files/messiah_app_file_directory` 都保留空间 0 的绝对目录；空间 1、3 进程的打开文件同时指向各自登录数据库和空间 0 的游戏资源、着色器缓存。该证据确认目录串用，尚不能单独证明全部角色异常的原因。
+
+v455 在游戏进程启用 I/O 重定向和执行游戏代码前，校正这一已识别的目录缓存。仅接受同一游戏、同一宿主目录下空间 0–4 之间的已复制路径；已经正确、缺失或未知格式的缓存不改写。写入使用同目录临时文件与原子替换，不改账号数据库、游戏资源包或官方 APK。
+
+设备对照发现，单独校正目录后，空间 3 的旧 `files/tmpres` 解包脚本缓存会触发 `getWinSize` 不存在的 Lua 错误并停在黑屏。旧容器 v454 使用空间 3 的独立目录同样复现；只读资源包版本和原生库哈希对齐、游戏登录/角色缓存重置都未消除黑屏。将该临时缓存移走后，在独立目录下恢复选角界面。因而最终迁移还会将当前空间的 `tmpres` 移到 `.space-isolation-tmpres-<UUID>` 同级备份，供游戏重新解包；正确目录的后续启动保留新生成的缓存。没有保留试验性的广泛路径重定向规则。
+
+本次设备排查中，空间 3 的游戏客户端资源与空间 0 同版本资源做过校准；旧资源保存在宿主私有目录 `files/space-resource-repair-20261211-3/`。用户明确同意重置空间 3 的游戏登录/角色缓存，旧偏好和原生角色状态也保存在该目录中；网易登录组件的数据库、偏好及将军令数据未清除。此项为排查期间经批准的单次维护，不属于自动迁移逻辑。
+
+切换日志中实际异常为 `目标空间暂时无法恢复，请返回首页重试`。旧实现只在最多 64 条的全局映射中保存代理；活跃游戏页也可能被后来创建的登录页淘汰。新版将原始代理直接保存在服务端活动记录中，固定大小映射仅作辅助；显式切换时另核对请求空间和目标活动空间，仍拒绝不匹配的恢复。编译、APK v2/v3 签名与目录迁移回归通过；回归检查覆盖来源缓存和账号哨兵不变、旧脚本备份、重复启动保留新缓存、非零来源复制、未知路径、超大文件和符号链接拒绝。
+
 2026-10-24 在连接的 HUAWEI Pura 90 Pro、HarmonyOS 7.0 上实测。卓易通内的 Android 环境报告 API 36。
 
 ## 已验证的结果

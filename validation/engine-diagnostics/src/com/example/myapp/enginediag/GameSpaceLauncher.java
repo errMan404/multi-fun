@@ -47,6 +47,7 @@ public final class GameSpaceLauncher {
         public int launch(Activity source) throws Exception {
             if (SpaceCloneManager.blocked(source)) throw new IOException("空间正在复制或恢复，暂时无法启动游戏");
             Bundle options = SpaceTaskResume.options(source);
+            SpaceTaskResume.target(options, space);
             int result = (Integer) start.invoke(manager, space, intent, null, null, null, -1, -1, options);
             source.overridePendingTransition(0, 0);
             if (result < 0) throw new IOException("空间 " + space + " 切换失败（" + result + "）");

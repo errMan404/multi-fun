@@ -27,6 +27,7 @@ public final class SpaceTaskResume {
     private static final String SOURCE = "com.example.myapp.enginediag.SOURCE_TASK";
     private static final String SOURCE_USER = "com.example.myapp.enginediag.SOURCE_USER";
     private static final String SOURCE_TOKEN = "com.example.myapp.enginediag.SOURCE_TOKEN";
+    private static final String TARGET_USER = "com.example.myapp.enginediag.TARGET_USER";
     private static final Map<IBinder, Intent> PROXIES = new LinkedHashMap<IBinder, Intent>() {
         @Override protected boolean removeEldestEntry(Map.Entry<IBinder, Intent> entry) { return size() > 64; }
     };
@@ -66,9 +67,25 @@ public final class SpaceTaskResume {
         return options;
     }
 
+    static void target(Bundle options, int user) {
+        options.putInt(TARGET_USER, user);
+    }
+
     public static synchronized void rememberProxy(IBinder record, Intent proxy) {
         // Keep the original object until launch has assigned its action and flags.
-        if (record != null && proxy != null && proxy.getComponent() != null) PROXIES.put(record, proxy);
+        if (record != null && proxy != null && proxy.getComponent() != null) {
+            try { record.getClass().getField("spaceResumeProxy").set(record, proxy); }
+            catch (ReflectiveOperationException error) { throw new IllegalStateException("Missing proxy record field", error); }
+            PROXIES.put(record, proxy);
+        }
+    }
+
+    private static synchronized Intent savedProxy(Object record) throws Exception {
+        if (record == null) return null;
+        // The bounded lookup cache can evict a live game's entry after enough
+        // login pages. Its own activity record retains the proxy until destruction.
+        Intent pinned = (Intent) record.getClass().getField("spaceResumeProxy").get(record);
+        return pinned != null ? pinned : PROXIES.get((IBinder) record);
     }
 
     public static synchronized void rememberActivity(Object activity) {
@@ -84,6 +101,7 @@ public final class SpaceTaskResume {
             Object record = records.next();
             try {
                 if (token.equals(record.getClass().getField("token").get(record))) {
+                    record.getClass().getField("spaceResumeProxy").set(record, null);
                     records.remove();
                     if (record == lastGame) lastGame = null;
                 }
@@ -171,6 +189,66 @@ public final class SpaceTaskResume {
         return null;
     }
 
+    private static boolean isProcessAlive(Object process) {
+        if (process == null) return false;
+        try {
+            IInterface appThread = (IInterface) process.getClass().getField("appThread").get(process);
+            if (appThread == null) return false;
+            IBinder binder = appThread.asBinder();
+            if (binder == null || !binder.isBinderAlive() || !binder.pingBinder()) return false;
+            IInterface bThread = (IInterface) process.getClass().getField("bActivityThread").get(process);
+            if (bThread != null) {
+                IBinder bBinder = bThread.asBinder();
+                if (bBinder == null || !bBinder.isBinderAlive() || !bBinder.pingBinder()) return false;
+            }
+            return true;
+        } catch (Throwable ignored) { return false; }
+    }
+
+    /** Prune stale activity/task records whose hosting virtual process has exited. */
+    public static synchronized void pruneDeadTasks(Map<?, ?> tasks) {
+        if (tasks == null || tasks.isEmpty()) return;
+        int prunedActivities = 0;
+        int prunedTasks = 0;
+        Iterator<? extends Map.Entry<?, ?>> taskIter = tasks.entrySet().iterator();
+        while (taskIter.hasNext()) {
+            Object task = taskIter.next().getValue();
+            if (task == null) { taskIter.remove(); prunedTasks++; continue; }
+            try {
+                java.util.List<?> activities = (java.util.List<?>) task.getClass().getField("activities").get(task);
+                if (activities == null) { taskIter.remove(); prunedTasks++; continue; }
+                Iterator<?> actIter = activities.iterator();
+                while (actIter.hasNext()) {
+                    Object record = actIter.next();
+                    boolean dead = record == null;
+                    if (!dead) {
+                        boolean finished = record.getClass().getField("finished").getBoolean(record);
+                        Object process = record.getClass().getField("processRecord").get(record);
+                        dead = finished || !isProcessAlive(process);
+                    }
+                    if (dead) {
+                        if (record != null) {
+                            try { record.getClass().getField("spaceResumeProxy").set(record, null); } catch (Throwable ignored) { }
+                            PROXIES.remove(record);
+                            if (record == lastGame) lastGame = null;
+                        }
+                        actIter.remove();
+                        prunedActivities++;
+                    }
+                }
+                if (activities.isEmpty()) {
+                    taskIter.remove();
+                    prunedTasks++;
+                }
+            } catch (Throwable error) {
+                Log.w("SpaceSwitcher", "pruneDeadTasks failed", error);
+            }
+        }
+        if (prunedActivities > 0 || prunedTasks > 0) {
+            Log.i("SpaceSwitcher", "pruned dead activities=" + prunedActivities + " tasks=" + prunedTasks);
+        }
+    }
+
     private static Bundle borrowSource(Object activity, Bundle options) throws Exception {
         if (activity == null || activity.getClass().getField("finished").getBoolean(activity)) return null;
         ActivityInfo info = (ActivityInfo) activity.getClass().getField("info").get(activity);
@@ -178,9 +256,7 @@ public final class SpaceTaskResume {
         IBinder token = (IBinder) activity.getClass().getField("token").get(activity);
         Object task = activity.getClass().getField("task").get(activity);
         Object process = activity.getClass().getField("processRecord").get(activity);
-        if (token == null || task == null || process == null) return null;
-        IInterface appThread = (IInterface) process.getClass().getField("appThread").get(process);
-        if (appThread == null || !appThread.asBinder().isBinderAlive()) return null;
+        if (token == null || task == null || !isProcessAlive(process)) return null;
         Bundle result = new Bundle(options);
         result.putBinder(SOURCE_TOKEN, token);
         result.putInt(SOURCE_USER, activity.getClass().getField("userId").getInt(activity));
@@ -225,9 +301,13 @@ public final class SpaceTaskResume {
             try {
                 Context context = host();
                 Object top = virtualTask.getClass().getMethod("getTopActivityRecord").invoke(virtualTask);
-                Intent original;
-                synchronized (SpaceTaskResume.class) { original = PROXIES.get((IBinder) top); }
-                if (original != null && ownTask(manager, taskId, context) != null) {
+                int target = options.getInt(TARGET_USER, -1);
+                int user = top == null ? -1 : top.getClass().getField("userId").getInt(top);
+                if (target < 0 || target > 4 || user != target)
+                    throw new IllegalStateException("目标空间页面不匹配，请返回首页重试");
+                Intent original = savedProxy(top);
+                boolean nativeTask = ownTask(manager, taskId, context) != null;
+                if (original != null && nativeTask) {
                     Bundle source = options.containsKey(SOURCE) && options.getInt(SOURCE) == taskId
                         ? options : borrowSource(top, options);
                     if (source == null) throw new IllegalStateException("game page is unavailable");
@@ -241,6 +321,8 @@ public final class SpaceTaskResume {
                 }
                 // A shared task's top page may belong to another virtual user.
                 // Do not silently foreground the wrong space when its resume metadata is unavailable.
+                record("resume unavailable task=" + taskId + " target=" + target + " user=" + user
+                    + " proxy=" + (original != null) + " nativeTask=" + nativeTask);
                 throw new IllegalStateException("目标空间暂时无法恢复，请返回首页重试");
             } catch (RuntimeException error) { throw error; }
             catch (Exception error) { throw new IllegalStateException("空间页面恢复失败", error); }

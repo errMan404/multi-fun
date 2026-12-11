@@ -63,31 +63,47 @@ public class GameDiagnosticActivity extends Activity {
     private TextView copyMessage;
     private ProgressBar copyProgress;
     private SpaceCloneManager copier;
+    private SpaceResourceSync syncer;
+    private boolean copyDialogIsSync;
     private final Handler copyUi = new Handler(android.os.Looper.getMainLooper());
     private boolean observedCopy;
     private boolean copyLocked;
     private final Runnable updateCopy = new Runnable() {
         @Override public void run() {
             if (isDestroyed()) return;
-            boolean locked = copier.running || SpaceCloneManager.blocked(GameDiagnosticActivity.this);
+            boolean active = copier.running || syncer.running;
+            boolean locked = active || SpaceCloneManager.blocked(GameDiagnosticActivity.this);
             if (locked != copyLocked) { copyLocked = locked; refreshStatus(); }
+            if (syncer.running) copyDialogIsSync = true;
+            else if (copier.running) copyDialogIsSync = false;
             if (copyMessage != null) {
-                copyMessage.setText(copier.message + (copier.running && copier.total > 0
-                    ? "\n\n" + SpaceCloneManager.format(copier.copied) + " / " + SpaceCloneManager.format(copier.total) : ""));
-                copyProgress.setIndeterminate(copier.running && copier.total == 0);
-                copyProgress.setProgress(copier.total == 0 ? 0 : (int) Math.min(1000, copier.copied * 1000.0 / copier.total));
-                copyDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setText(copier.running ? "取消复制" : "完成");
+                boolean running = copyDialogIsSync ? syncer.running : copier.running;
+                String msg = copyDialogIsSync ? syncer.message : copier.message;
+                long cur = copyDialogIsSync ? syncer.copied : copier.copied;
+                long tot = copyDialogIsSync ? syncer.total : copier.total;
+                copyMessage.setText(msg + (running && tot > 0
+                    ? "\n\n" + SpaceCloneManager.format(cur) + " / " + SpaceCloneManager.format(tot) : ""));
+                copyProgress.setIndeterminate(running && tot == 0);
+                copyProgress.setProgress(tot == 0 ? 0 : (int) Math.min(1000, cur * 1000.0 / tot));
+                copyDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setText(
+                    running ? (copyDialogIsSync ? "取消同步" : "取消复制") : "完成");
             }
-            if (copier.running) {
+            if (active) {
                 observedCopy = true;
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                if (copyDialog == null || !copyDialog.isShowing()) openCopyProgress();
+                if (copyDialog == null || !copyDialog.isShowing()) openCopyProgress(syncer.running);
             } else {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (observedCopy) { observedCopy = false; refreshSnapshot(); }
-                if (!copier.result.isEmpty()) { status.setText(copier.result); status.setVisibility(View.VISIBLE); }
+                String finished = copyDialogIsSync ? syncer.result : copier.result;
+                if (!finished.isEmpty()) {
+                    if (!finished.equals(String.valueOf(status.getText()))) status.setText(finished);
+                    if (status.getVisibility() != View.VISIBLE) status.setVisibility(View.VISIBLE);
+                }
             }
-            copyUi.postDelayed(this, 250);
+            if (active || locked || (copyDialog != null && copyDialog.isShowing())) {
+                copyUi.postDelayed(this, 250);
+            }
         }
     };
 
@@ -98,6 +114,7 @@ public class GameDiagnosticActivity extends Activity {
         selectedPackage = getPreferences(0).getString("package", null);
         user = Math.max(0, Math.min(4, getPreferences(0).getInt("space", 0)));
         copier = SpaceCloneManager.get(this);
+        syncer = SpaceResourceSync.get(this);
         buildHome();
         refreshStatus();
         File previousLog = new File(getFilesDir(), "game-diagnostic.txt");
@@ -337,10 +354,10 @@ public class GameDiagnosticActivity extends Activity {
         tip.setBackground(SpaceUi.shape(this, 0xFFE7ECE5, 18, 0));
         tip.addView(new SpaceUi.Icon(this, "copy", SpaceUi.TEAL), new LinearLayout.LayoutParams(dp(25), dp(25)));
         gap(tip, 12);
-        tip.addView(text("批量复制", 12, SpaceUi.INK, true));
+        tip.addView(text("同步资源", 12, SpaceUi.INK, true));
         gap(tip, 6);
-        tip.addView(text("复用已下载资源", 10, SpaceUi.SUB, false));
-        SpaceUi.clickable(tip, this::showCloneTargets);
+        tip.addView(text("一处更新，多空间复用", 10, SpaceUi.SUB, false));
+        SpaceUi.clickable(tip, this::showSyncTargets);
         return tip;
     }
 
@@ -405,8 +422,8 @@ public class GameDiagnosticActivity extends Activity {
             : version.isEmpty() ? "已导入" : "版本 " + version);
         String label = !ready ? "导入游戏安装包" : installed[user] == 1 ? "进入空间 " + user + "  →"
             : installed[user] == 2 ? "安装到空间 " + user : installed[user] == 3 ? "重新检查空间" : "正在检查空间…";
-        boolean locked = copier.running || SpaceCloneManager.blocked(this);
-        primary.setText(locked ? "复制或恢复期间暂不可进入" : busy ? "正在处理，请稍候…" : label);
+        boolean locked = copier.running || syncer.running || SpaceCloneManager.blocked(this);
+        primary.setText(locked ? "同步或复制期间暂不可进入" : busy ? "正在处理，请稍候…" : label);
         primary.setEnabled(!busy && !locked && (!ready || installed[user] != 0));
         primary.setAlpha(primary.isEnabled() ? 1f : 0.6f);
     }
@@ -485,7 +502,7 @@ public class GameDiagnosticActivity extends Activity {
     }
 
     private void runWork(String title, Work work) {
-        if (busy || copier.running || SpaceCloneManager.blocked(this)) return;
+        if (busy || copier.running || syncer.running || SpaceCloneManager.blocked(this)) return;
         busy = true;
         refreshStatus();
         tasks.execute(() -> {
@@ -496,7 +513,7 @@ public class GameDiagnosticActivity extends Activity {
     }
 
     private void pickApk() {
-        if (busy || copier.running || SpaceCloneManager.blocked(this)) return;
+        if (busy || copier.running || syncer.running || SpaceCloneManager.blocked(this)) return;
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         pick.addCategory(Intent.CATEGORY_OPENABLE);
         pick.setType("*/*");
@@ -543,30 +560,86 @@ public class GameDiagnosticActivity extends Activity {
 
     private void showMore() {
         new AlertDialog.Builder(this).setTitle("更多工具")
-            .setItems(new String[]{"刷新空间状态", "容器测试工具", "关于多开空间", "批量复制空间", "切换条位置", "复制功能自检", "将军令联动检查", "独立将军令最小测试", "重新安装游戏（保留数据）"}, (d, index) -> {
+            .setItems(new String[]{"刷新空间状态", "同步游戏资源（保留账号）", "批量复制空间（重置目标）", "容器测试工具", "关于多开空间", "切换条位置", "复制功能自检", "将军令联动检查", "独立将军令最小测试", "重新安装游戏（保留数据）"}, (d, index) -> {
                 if (index == 0) refreshSnapshot();
-                else if (index == 1) startActivity(new Intent(this, DiagnosticActivity.class).putExtra("advanced_tools", true));
-                else if (index == 3) showCloneTargets();
-                else if (index == 4) new AlertDialog.Builder(this).setTitle("切换条位置")
+                else if (index == 1) showSyncTargets();
+                else if (index == 2) showCloneTargets();
+                else if (index == 3) startActivity(new Intent(this, DiagnosticActivity.class).putExtra("advanced_tools", true));
+                else if (index == 5) new AlertDialog.Builder(this).setTitle("切换条位置")
                     .setMessage("拖动编号条左侧的六点手柄，可把整条控件移到方便的位置。位置会自动保存，所有空间共用。\n\n点击 0–4 仍可切换空间，青色表示当前空间。")
                     .setNeutralButton("恢复左下角", (dialog, which) -> SpaceSwitchBar.resetPosition(this))
                     .setPositiveButton("完成", null).show();
-                else if (index == 5) { openLog(); runWork("复制功能自检（独立临时数据）", () -> {
+                else if (index == 6) { openLog(); runWork("复制功能自检（独立临时数据）", () -> {
                     append(SpaceCopySelfTest.run(new File(getCacheDir(), "copy-self-test-" + UUID.randomUUID())));
                     append(SpaceCopyEngineTest.run(getApplicationContext()));
                 }); }
-                else if (index == 6) { openLog(); runWork("将军令联动检查", () -> append(MkeyLink.diagnostics(this))); }
-                else if (index == 7) startActivity(new Intent(this, MkeySandboxActivity.class));
-                else if (index == 8) showReinstall();
+                else if (index == 7) { openLog(); runWork("将军令联动检查", () -> append(MkeyLink.diagnostics(this))); }
+                else if (index == 8) startActivity(new Intent(this, MkeySandboxActivity.class));
+                else if (index == 9) showReinstall();
                 else new AlertDialog.Builder(this).setTitle("多开空间")
-                    .setMessage("管理五个独立游戏空间，在游戏内通过编号条快速切换。\n\n版本 4.1.2 · 空间管理预览版")
+                    .setMessage("管理五个独立游戏空间，在游戏内通过编号条快速切换。\n\n版本 4.4.11 · 游戏属性与多空间内存优化")
                     .setPositiveButton("完成", null).show();
             }).show();
     }
 
+    private void showSyncTargets() {
+        if (syncer.running) { openCopyProgress(true); return; }
+        if (copier.running) { openCopyProgress(false); return; }
+        if (SpaceCloneManager.blocked(this)) { copier.retryRecovery(); openCopyProgress(false); return; }
+        if (busy) return;
+        final int source = user;
+        if (installed[source] != 1 || selectedPackage == null || !selectedApk.isFile()) {
+            Toast.makeText(this, "请先选择已完成更新的来源空间", Toast.LENGTH_SHORT).show(); return;
+        }
+        int[] candidates = new int[4]; String[] labels = new String[4]; boolean[] selected = new boolean[4];
+        for (int n = 0, k = 0; n < 5; n++) if (n != source) {
+            candidates[k] = n;
+            labels[k++] = "空间 " + n + (installed[n] == 1 ? "（增量同步，保留账号）" : "（安装并同步资源）");
+        }
+        AlertDialog choose = new AlertDialog.Builder(this).setTitle("同步空间 " + source + " 的资源到…")
+            .setMultiChoiceItems(labels, selected, (d, which, checked) -> selected[which] = checked)
+            .setNeutralButton("全选", null).setNegativeButton("取消", null).setPositiveButton("下一步", null).create();
+        choose.setOnShowListener(d -> {
+            choose.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                boolean all = true; for (boolean value : selected) all &= value;
+                for (int n = 0; n < 4; n++) { selected[n] = !all; choose.getListView().setItemChecked(n, !all); }
+            });
+            choose.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                int count = 0; for (boolean value : selected) if (value) count++;
+                if (count == 0) { Toast.makeText(this, "至少选择一个目标空间", Toast.LENGTH_SHORT).show(); return; }
+                int[] targets = new int[count];
+                for (int n = 0, k = 0; n < 4; n++) if (selected[n]) targets[k++] = candidates[n];
+                choose.dismiss();
+                previewSync(source, targets);
+            });
+        });
+        choose.show();
+    }
+
+    private void previewSync(int source, int[] targets) {
+        busy = true; status.setText("正在对比资源差异…"); status.setVisibility(View.VISIBLE); refreshStatus();
+        tasks.execute(() -> {
+            try {
+                String preview = syncer.preview(source, targets);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    status.setText("资源同步方案已准备，等待确认");
+                    new AlertDialog.Builder(this).setTitle("确认增量同步资源")
+                        .setMessage(preview + "\n\n仅同步游戏资源包与补丁版本信息，跳过已相同的大文件；目标空间的账号、登录态、角色缓存与独立设备标识全部保留。同步前会先关闭所有游戏空间。")
+                        .setNegativeButton("取消", (d, w) -> status.setText("已取消同步，未更改任何空间"))
+                        .setPositiveButton("开始同步", (d, w) -> {
+                            syncer.start(selectedApk, source, targets); openCopyProgress(true);
+                        }).show();
+                });
+            } catch (Throwable error) { failure(error); }
+            finally { runOnUiThread(() -> { if (!isDestroyed()) { busy = false; refreshStatus(); } }); }
+        });
+    }
+
     private void showCloneTargets() {
-        if (copier.running) { openCopyProgress(); return; }
-        if (SpaceCloneManager.blocked(this)) { copier.retryRecovery(); openCopyProgress(); return; }
+        if (syncer.running) { openCopyProgress(true); return; }
+        if (copier.running) { openCopyProgress(false); return; }
+        if (SpaceCloneManager.blocked(this)) { copier.retryRecovery(); openCopyProgress(false); return; }
         if (busy) return;
         final int source = user;
         if (installed[source] != 1 || selectedPackage == null || !selectedApk.isFile()) {
@@ -575,7 +648,7 @@ public class GameDiagnosticActivity extends Activity {
         int[] candidates = new int[4]; String[] labels = new String[4]; boolean[] selected = new boolean[4];
         for (int n = 0, k = 0; n < 5; n++) if (n != source) {
             candidates[k] = n;
-            labels[k++] = "空间 " + n + (installed[n] == 1 ? "（已有数据，将被覆盖）" : "（创建并复制）");
+            labels[k++] = "空间 " + n + (installed[n] == 1 ? "（重置并复制资源）" : "（创建并复制资源）");
         }
         AlertDialog choose = new AlertDialog.Builder(this).setTitle("复制空间 " + source + " 到…")
             .setMultiChoiceItems(labels, selected, (d, which, checked) -> selected[which] = checked)
@@ -606,12 +679,11 @@ public class GameDiagnosticActivity extends Activity {
                     if (isDestroyed()) return;
                     status.setText("复制方案已准备，等待确认");
                     new AlertDialog.Builder(this).setTitle("确认批量复制")
-                        .setMessage(preview + "\n\n将关闭所有游戏空间，复制来源的资源与本地应用数据。所选目标原有数据和登录信息会被替换，来源数据保留。"
-                            + "\n\n复制的登录信息仍属于同一个账号，不能变成多个账号；游戏可能要求重新登录。同一账号同时使用也可能互相退出。")
+                        .setMessage(preview + "\n\n将关闭所有游戏空间，重置目标空间并复制来源的游戏资源（不含来源的账号、角色和设备标识）。如需保留目标账号仅更新资源，请使用「同步资源」。")
                         .setNegativeButton("取消", (d, w) -> {
                             status.setText("已取消复制，未更改任何空间");
                         }).setPositiveButton("开始复制", (d, w) -> {
-                            copier.start(selectedApk, source, targets); openCopyProgress();
+                            copier.start(selectedApk, source, targets); openCopyProgress(false);
                         }).show();
                 });
             } catch (Throwable error) { failure(error); }
@@ -619,19 +691,28 @@ public class GameDiagnosticActivity extends Activity {
         });
     }
 
-    private void openCopyProgress() {
+    private void openCopyProgress(boolean isSync) {
         if (copyDialog != null && copyDialog.isShowing()) return;
+        copyDialogIsSync = isSync;
         LinearLayout content = column(); content.setPadding(dp(24), dp(12), dp(24), dp(8));
-        copyMessage = text(copier.message, 13, SpaceUi.INK, false);
+        copyMessage = text(isSync ? syncer.message : copier.message, 13, SpaceUi.INK, false);
         content.addView(copyMessage, fill()); gap(content, 18);
         copyProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         copyProgress.setMax(1000); content.addView(copyProgress, fill());
-        copyDialog = new AlertDialog.Builder(this).setTitle("批量复制空间").setView(content)
-            .setNegativeButton(copier.running ? "取消复制" : "完成", null).create();
+        boolean running = isSync ? syncer.running : copier.running;
+        copyDialog = new AlertDialog.Builder(this).setTitle(isSync ? "增量同步游戏资源" : "批量复制空间").setView(content)
+            .setNegativeButton(running ? (isSync ? "取消同步" : "取消复制") : "完成", null).create();
         copyDialog.setCancelable(false); copyDialog.show();
+        copyUi.removeCallbacks(updateCopy);
+        copyUi.post(updateCopy);
         copyDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
-            if (copier.running) { copier.requestCancel(); copyMessage.setText("正在取消并恢复目标数据…"); }
-            else { copyDialog.dismiss(); copyDialog = null; copyMessage = null; copyProgress = null; }
+            boolean active = copyDialogIsSync ? syncer.running : copier.running;
+            if (active) {
+                if (copyDialogIsSync) { syncer.requestCancel(); copyMessage.setText("正在停止同步…"); }
+                else { copier.requestCancel(); copyMessage.setText("正在取消并恢复目标数据…"); }
+            } else {
+                copyDialog.dismiss(); copyDialog = null; copyMessage = null; copyProgress = null;
+            }
         });
     }
 
